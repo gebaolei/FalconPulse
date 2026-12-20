@@ -36,6 +36,18 @@ func NewEngine(store *storage.Store) *Engine {
 	}
 }
 
+// SeedOfflineStates 服务启动时把「本来就离线」的节点标成已告警。
+// offlineFired 只存在内存里，进程一重启就归零，于是面板上已经红了一天的节点会被补发
+// 一对 offline / recover 通知（实测一次重启补了 8 条，其中一台写着「已连续 559 秒未收到心跳」）。
+// 标完之后只有真正的「上线后又断开」才会再告警，面板状态不受影响。
+func (e *Engine) SeedOfflineStates(nodeIDs []int64) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, id := range nodeIDs {
+		e.offlineFired[id] = true
+	}
+}
+
 // CheckOffline 由 Hub 周期性调用，判断节点是否超过离线宽限期
 func (e *Engine) CheckOffline(nodeID int64, nodeName string, status protocol.NodeStatus, offlineSec int64, graceSec int) {
 	e.mu.Lock()

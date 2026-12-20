@@ -1,5 +1,6 @@
 # Go 构建产物（make build / make dist 会重新生成）
 /bin/
+/server
 /dist/
 
 # 前端构建输出（被 //go:embed all:dist 内嵌，先 npm --prefix web run build 再 go build）

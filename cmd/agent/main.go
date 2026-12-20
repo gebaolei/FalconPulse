@@ -77,8 +77,8 @@ func main() {
 	// 预热一次网络计数器，让首条上报的速率更准确
 	_ = col.Collect(ctx)
 
-	backoff := time.Second
-	const maxBackoff = 30 * time.Second
+	// backoff 为 0 表示下一次立刻重连（首次断开就是这种状态）
+	backoff := time.Duration(0)
 
 	for {
 		if ctx.Err() != nil {
@@ -86,6 +86,7 @@ func main() {
 			return
 		}
 
+		started := time.Now()
 		err := runSession(ctx, wsURL, *serverURL, *token, *interval, col)
 		if ctx.Err() != nil {
 			return
@@ -94,9 +95,15 @@ func main() {
 			log.Printf("connection closed: %v", err)
 		}
 
-		// 指数退避 + 随机抖动，防止跨境网络抖动时多机重连雪崩
-		jitter := time.Duration(rand.Int63n(int64(backoff / 2)))
-		wait := backoff + jitter
+		wait, next := reconnectPlan(backoff, time.Since(started))
+		backoff = next
+		if wait <= 0 {
+			log.Println("reconnecting now...")
+			continue
+		}
+
+		// 抖一抖，避免多台境外机器同时重连把服务端打崩
+		wait += time.Duration(rand.Int63n(int64(wait / 3)))
 		log.Printf("reconnecting in %v...", wait.Round(100*time.Millisecond))
 
 		timer := time.NewTimer(wait)
@@ -106,12 +113,28 @@ func main() {
 			return
 		case <-timer.C:
 		}
-
-		backoff *= 2
-		if backoff > maxBackoff {
-			backoff = maxBackoff
-		}
 	}
+}
+
+const (
+	minReconnectBackoff = 500 * time.Millisecond
+	maxReconnectBackoff = 10 * time.Second
+	// 一段会话撑过这么久就算链路正常，退避归零，下次断开仍然先立刻重试
+	stableSession = 30 * time.Second
+)
+
+// reconnectPlan 决定这次重连等多久、以及下一次的退避基准。
+// 旧实现退避封顶 30s 且永不归零：跑久了每次抖动都要等 30s（加抖动最长 45s）才重试，
+// 正好把恢复时间拖过离线宽限期，于是链路只是抖了一下也会收到「离线 + 恢复」两条告警。
+func reconnectPlan(backoff, sessionDur time.Duration) (wait, nextBackoff time.Duration) {
+	if backoff > 0 && sessionDur < stableSession {
+		next := backoff * 2
+		if next > maxReconnectBackoff {
+			next = maxReconnectBackoff
+		}
+		return next, next
+	}
+	return 0, minReconnectBackoff
 }
 
 func runSession(ctx context.Context, wsURL, serverBase, token string, interval time.Duration, col *collector.Collector) error {

@@ -18,10 +18,18 @@ import (
 	"github.com/gorilla/websocket"
 )
 
+// lastSeenPersistInterval 心跳落库的最小间隔（秒）：够新以让服务端重启后的快照判断准确，
+// 又不至于让 Agent 2s 一次的上报把 SQLite 写爆
+const lastSeenPersistInterval = 30
+
 type liveState struct {
 	name      string
 	connected bool
 	lastSeen  int64
+	// dbSeen 是 last_seen 上次落库的时间。库里那个字段原本只在「连接建立」时写一次，
+	// 节点连续在线几小时后它就成了几小时前 —— 服务端一重启，快照拿这个过期值会把健康节点
+	// 判成「已连续 559 秒未收到心跳」，顺带补发离线 + 恢复。心跳改成至少每 30s 落一次库。
+	dbSeen    int64
 	privateIP string
 	publicIP  string
 	host      *protocol.HostInfo
@@ -201,6 +209,9 @@ func (h *Hub) SetConnected(nodeID int64, connected bool, remotePubIP string) {
 		if remotePubIP != "" {
 			st.publicIP = remotePubIP
 		}
+	}
+	if connected {
+		st.dbSeen = now
 	}
 	h.mu.Unlock()
 	if connected {
@@ -466,15 +477,25 @@ func (h *Hub) flushRawMetrics() {
 	now := time.Now().Unix()
 	ts := (now / 30) * 30
 
-	h.mu.RLock()
+	// 这里要写 st.dbSeen，所以用写锁而不是读锁
+	h.mu.Lock()
 	type item struct {
 		nodeID int64
 		pt     protocol.HistoryPoint
 	}
+	type nodeSeen struct {
+		nodeID int64
+		ts     int64
+	}
 	var batch []item
+	var beats []nodeSeen
 	for nodeID, st := range h.states {
 		if st.metrics == nil || now-st.lastSeen > 30 {
 			continue
+		}
+		if now-st.dbSeen >= lastSeenPersistInterval {
+			beats = append(beats, nodeSeen{nodeID: nodeID, ts: st.lastSeen})
+			st.dbSeen = now // 先推进，写库失败也只会让库里的值晚一个周期
 		}
 		var diskMounts map[string]float64
 		if len(st.metrics.Disks) > 0 {
@@ -497,9 +518,14 @@ func (h *Hub) flushRawMetrics() {
 			},
 		})
 	}
-	h.mu.RUnlock()
+	h.mu.Unlock()
 
 	for _, it := range batch {
 		_ = h.store.InsertRawMetric(it.nodeID, it.pt)
+	}
+	for _, b := range beats {
+		if err := h.store.UpdateNodeLastSeen(b.nodeID, b.ts); err != nil {
+			log.Printf("persist last_seen for node %d failed: %v", b.nodeID, err)
+		}
 	}
 }

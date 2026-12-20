@@ -90,6 +90,8 @@ func main() {
 	}
 	// 升级会重启 Agent 进程，这几十秒不该刷离线告警
 	h.SuppressOffline = srv.upgrades.InProgress
+	// 服务端自己重启时，早已离线的节点不该再被补发一对离线 / 恢复通知
+	seedOfflineStates(store, alertEngine)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -507,6 +509,30 @@ func (s *Server) denyIfNoAccess(w http.ResponseWriter, u *storage.User, nodeID i
 		return true
 	}
 	return false
+}
+
+// seedOfflineStates 把超过离线宽限期的节点标成「已告警」，只影响内存里的告警状态位，
+// 面板上它们照样显示离线，节点回来时仍会正常推一条「已恢复上线」。
+func seedOfflineStates(st *storage.Store, eng *alert.Engine) {
+	cfg, err := st.GetSettings()
+	if err != nil {
+		return
+	}
+	nodes, err := st.ListNodes()
+	if err != nil {
+		return
+	}
+	now := time.Now().Unix()
+	var stale []int64
+	for _, n := range nodes {
+		if n.LastSeen > 0 && now-n.LastSeen > int64(cfg.OfflineGraceSec) {
+			stale = append(stale, n.ID)
+		}
+	}
+	if len(stale) > 0 {
+		eng.SeedOfflineStates(stale)
+		log.Printf("seeded %d node(s) as already offline; restart will not re-alert them", len(stale))
+	}
 }
 
 // notifyFormatName 告诉前端本次实际用的报文格式，免得“设了 markdown 但微信里看不到”查不清
