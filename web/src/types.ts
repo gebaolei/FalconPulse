@@ -120,6 +120,7 @@ export interface SystemSettings {
   notify_panel_url: string
   public_ip_probe: boolean
   public_ip_source: string
+  agent_github_repo: string
 }
 
 export interface User {

@@ -256,6 +256,7 @@ export const settings = ref<SystemSettings>({
   tg_chat_id: '',
   public_ip_probe: true,
   public_ip_source: '',
+    agent_github_repo: '',
   notify_rich_text: true,
   notify_panel_url: ''
 })

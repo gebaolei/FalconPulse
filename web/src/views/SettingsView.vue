@@ -286,6 +286,12 @@ const groupOn = (u: User, g: string) => !u.allow_all_groups && (u.allowed_groups
               <p class="pt-1 text-[11px]" style="color: var(--text-muted);">候选源按顺序逐个试，谁先返回合法公网地址就用谁 —— 国内机器上常见的情况是 api.ipify.org 连不通，会自动落到后面的源。填了则优先试你填的地址（比如内网自建的 <span class="font-mono">/ip</span> 服务）。响应里混着中文说明也能识别，私网 / 回环 / 链路本地地址会被拒掉。成功后缓存 6 小时，全部失败则 10 分钟内不再重试（不会每 2 秒白打一轮）。<span class="font-semibold">这一项与上面的开关都要重启服务才生效。</span></p>
             </div>
 
+            <div class="border-t pt-5" style="border-color: var(--header-border);">
+              <label class="block text-sm font-semibold" style="color: var(--text-main);">Agent 升级的 GitHub 兜底仓库</label>
+              <input v-model="settings.agent_github_repo" :disabled="!isAdmin" type="text" placeholder="gebaolei/FalconPulse（留空 = 只从自己服务器下载）" class="glass-sub mt-2 w-full rounded-xl px-3.5 py-2.5 font-mono text-[11px] outline-none" style="color: var(--text-main);" />
+              <p class="pt-1 text-[11px]" style="color: var(--text-muted);">界面「一键升级」时 Agent 按 <span class="font-mono">自己服务器 → GitHub Release → 自己服务器（不设熔断）</span> 的顺序试：境内机器拉自己服务器是 MB/s 级，第一发就中；境外机器拉国内服务器只有几 KB/s，20 秒内平均低于 50KB/s 就换 GitHub CDN（那边是 MB/s 级）。下载地址按 <span class="font-mono">v版本号/文件名</span> 拼，sha256 始终按服务端清单校验 —— 对不上（比如 <span class="font-mono">data/bin</span> 是本地编译的）会自动换回服务端，不会装错包。填 <span class="font-mono">owner/repo</span>，直接粘仓库主页地址也会洗干净。</p>
+            </div>
+
             <div class="grid grid-cols-1 gap-3 border-t pt-5 sm:grid-cols-2" style="border-color: var(--header-border);">
               <div v-for="f in collectorFacts" :key="f.label" class="glass-sub rounded-xl p-3.5 space-y-1">
                 <span class="text-[11px]" style="color: var(--text-faint);">{{ f.label }}</span>

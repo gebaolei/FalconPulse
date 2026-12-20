@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func sumOf(b []byte) string {
@@ -236,5 +237,159 @@ func TestExecSelfNeedsExplicitPath(t *testing.T) {
 	}
 	if err := ExecSelf("/nonexistent/falconpulse-agent"); err == nil {
 		t.Fatalf("不存在的文件应报错")
+	}
+}
+
+// trickleHandler 模拟跨境弱网：稳定的低速流，用来验证低速熔断
+func trickleHandler(chunk int, every time.Duration) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/octet-stream")
+		flusher, _ := w.(http.Flusher)
+		for i := 0; i < 400; i++ {
+			if _, err := w.Write(make([]byte, chunk)); err != nil {
+				return
+			}
+			if flusher != nil {
+				flusher.Flush()
+			}
+			select {
+			case <-r.Context().Done():
+				return
+			case <-time.After(every):
+			}
+		}
+	}
+}
+
+// 境外机器拉国内 Server 只有几 KB/s，同一个 Release 资产走 GitHub CDN 是 MB/s。
+// 慢的那个来源必须被熔断掉、换下一个，而不是干等到超时。
+func TestRunSwitchesToFastMirror(t *testing.T) {
+	body := []byte("the-new-agent-binary")
+	slow := httptest.NewServer(trickleHandler(512, 40*time.Millisecond)) // 约 12KB/s
+	defer slow.Close()
+	fast := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(body)
+	}))
+	defer fast.Close()
+
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "agent")
+	writeFile(t, exe, []byte("running"))
+
+	res, err := Run(context.Background(), Options{
+		SHA256:     sumOf(body),
+		Size:       int64(len(body)),
+		Executable: exe,
+		Timeout:    20 * time.Second,
+		Mirrors: []Mirror{
+			{URL: slow.URL + "/agent", MinSpeed: 40000, Window: 200 * time.Millisecond, MaxTime: 5 * time.Second},
+			{URL: fast.URL + "/agent", MinSpeed: 40000, Window: 200 * time.Millisecond, MaxTime: 5 * time.Second},
+		},
+	})
+	if err != nil {
+		t.Fatalf("应当换到快的来源成功，实际：%v", err)
+	}
+	if res.Source != fast.URL+"/agent" {
+		t.Fatalf("成功的来源记错了：%s", res.Source)
+	}
+	if readFile(t, exe) != string(body) {
+		t.Fatalf("二进制没换过来")
+	}
+	if !exists(BackupPath(exe)) {
+		t.Fatalf("旧版本没备份")
+	}
+}
+
+// 两个来源都慢：报错要把每个来源的失败原因都列出来（运维要看到底卡在哪），
+// 并且旧二进制必须原样保留。
+func TestRunAllMirrorsFailKeepsOldBinary(t *testing.T) {
+	a := httptest.NewServer(trickleHandler(256, 60*time.Millisecond))
+	defer a.Close()
+	b := httptest.NewServer(trickleHandler(256, 60*time.Millisecond))
+	defer b.Close()
+
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "agent")
+	writeFile(t, exe, []byte("running"))
+
+	_, err := Run(context.Background(), Options{
+		SHA256:     sumOf([]byte("whatever")),
+		Executable: exe,
+		Timeout:    20 * time.Second,
+		Mirrors: []Mirror{
+			{URL: a.URL + "/agent", MinSpeed: 40000, Window: 200 * time.Millisecond, MaxTime: 3 * time.Second},
+			{URL: b.URL + "/agent", MinSpeed: 40000, Window: 200 * time.Millisecond, MaxTime: 3 * time.Second},
+		},
+	})
+	if err == nil {
+		t.Fatalf("两个来源都很慢，应当报错")
+	}
+	msg := err.Error()
+	for _, want := range []string{"所有来源都拿不到", "太慢", a.URL, b.URL} {
+		if !strings.Contains(msg, want) {
+			t.Fatalf("报错缺少 %q：\n%s", want, msg)
+		}
+	}
+	if readFile(t, exe) != "running" {
+		t.Fatalf("失败必须保留旧二进制，实际：%s", readFile(t, exe))
+	}
+}
+
+// 只有一个来源时不要把报错裹进“所有来源”那层壳里，sha 不符要直接说 sha 不符 ——
+// 本地编译的 data/bin 和 GitHub 资产对不上时，这行日志就是唯一的线索。
+func TestRunSingleMirrorKeepsPlainError(t *testing.T) {
+	body := []byte("some bytes")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(body)
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "agent")
+	writeFile(t, exe, []byte("running"))
+
+	_, err := Run(context.Background(), Options{
+		BaseURL:    srv.URL,
+		Path:       "/agent",
+		SHA256:     strings.Repeat("ab", 32),
+		Size:       int64(len(body)),
+		Executable: exe,
+	})
+	if err == nil || !strings.Contains(err.Error(), "sha256 校验失败") {
+		t.Fatalf("应当直接报 sha 校验失败：%v", err)
+	}
+	if strings.Contains(err.Error(), "所有来源") {
+		t.Fatalf("单来源不该裹“所有来源”那层壳：%v", err)
+	}
+	if readFile(t, exe) != "running" {
+		t.Fatalf("旧二进制被动过")
+	}
+}
+
+// 没给 Mirrors 时退回 BaseURL+Path，熔断参数不该凭空生效
+func TestMirrorListFallsBackToSingleSource(t *testing.T) {
+	cands, err := Options{BaseURL: "http://127.0.0.1:8080/pulse", Path: "/downloads/x", Timeout: 5 * time.Second}.mirrorList()
+	if err != nil {
+		t.Fatalf("%v", err)
+	}
+	if len(cands) != 1 || cands[0].URL != "http://127.0.0.1:8080/pulse/downloads/x" {
+		t.Fatalf("候选不对：%+v", cands)
+	}
+	if cands[0].MinSpeed != 0 {
+		t.Fatalf("老行为不该带熔断：%+v", cands[0])
+	}
+	if cands[0].MaxTime != 5*time.Second {
+		t.Fatalf("超时应取 Options.Timeout：%+v", cands[0])
+	}
+	// 空 URL 的候选直接丢掉，别浪费一次超时
+	cands, err = Options{Mirrors: []Mirror{{URL: "  "}, {URL: "http://h/a"}}}.mirrorList()
+	if err != nil {
+		t.Fatalf("%v", err)
+	}
+	if len(cands) != 1 || cands[0].URL != "http://h/a" {
+		t.Fatalf("空地址没丢掉：%+v", cands)
+	}
+	if cands[0].Window != 20*time.Second {
+		t.Fatalf("默认观察窗口不对：%+v", cands[0])
 	}
 }

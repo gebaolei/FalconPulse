@@ -295,6 +295,7 @@ func (s *Store) migrate() error {
 		"tg_chat_id":            "",
 		"public_ip_probe":       "true",
 		"public_ip_source":      "",
+		"agent_github_repo":     defaultAgentGitHubRepo,
 	}
 	for k, v := range defaults {
 		_, _ = s.db.Exec(`INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)`, k, v)
@@ -957,6 +958,30 @@ func (s *Store) ListAlertEvents(limit int) ([]AlertEvent, error) {
 	return list, nil
 }
 
+// defaultAgentGitHubRepo 是 Agent 升级的 GitHub 兜底仓库；fork 之后在「系统设置」里改成
+// 自己的 owner/repo，或者留空，表示只从自己的服务器下载。
+const defaultAgentGitHubRepo = "gebaolei/FalconPulse"
+
+// normalizeGitHubRepo 接受 “owner/repo”，也接受直接粘一个仓库主页地址，统一成 owner/repo。
+// 不洗的话拼出来的下载地址会变成 https://github.com/https://github.com/... 这种废地址。
+func normalizeGitHubRepo(v string) string {
+	r := strings.TrimSpace(v)
+	if r == "" {
+		return ""
+	}
+	for _, pre := range []string{"https://", "http://"} {
+		r = strings.TrimPrefix(r, pre)
+	}
+	r = strings.TrimPrefix(r, "github.com/")
+	r = strings.TrimPrefix(r, "www.github.com/")
+	// 粘来的地址常带首尾斜杠，洗掉再说；剩下的必须形如 owner/repo
+	r = strings.Trim(r, "/")
+	if !strings.Contains(r, "/") {
+		return ""
+	}
+	return r
+}
+
 // --- 系统设置 ---
 
 func (s *Store) GetSettings() (protocol.SystemSettings, error) {
@@ -1023,6 +1048,8 @@ func (s *Store) GetSettings() (protocol.SystemSettings, error) {
 			out.PublicIPProbe = v != "false"
 		case "public_ip_source":
 			out.PublicIPSource = strings.TrimSpace(v)
+		case "agent_github_repo":
+			out.AgentGitHubRepo = normalizeGitHubRepo(v)
 		}
 	}
 	return out, nil
@@ -1071,6 +1098,7 @@ func (s *Store) SaveSettings(cfg protocol.SystemSettings) error {
 		"tg_chat_id":            cfg.TGChatID,
 		"public_ip_probe":       strconv.FormatBool(cfg.PublicIPProbe),
 		"public_ip_source":      strings.TrimSpace(cfg.PublicIPSource),
+		"agent_github_repo":     normalizeGitHubRepo(cfg.AgentGitHubRepo),
 		"notify_rich_text":      strconv.FormatBool(cfg.NotifyRichText),
 		"notify_panel_url":      cfg.NotifyPanelURL,
 	}

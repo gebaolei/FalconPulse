@@ -131,3 +131,25 @@ func TestBuildTimeHelpers(t *testing.T) {
 		t.Fatalf("版本展示兜底不对")
 	}
 }
+
+// Agent 升级的 GitHub 兜底地址：缺任何一段就不给，宁可不兜底也别拼出废地址
+func TestGitHubAssetURL(t *testing.T) {
+	cases := []struct {
+		name    string
+		repo    string
+		version string
+		file    string
+		want    string
+	}{
+		{"正常", "gebaolei/FalconPulse", "0.6.1", "falconpulse-agent-linux-amd64", "https://github.com/gebaolei/FalconPulse/releases/download/v0.6.1/falconpulse-agent-linux-amd64"},
+		{"留空就不兜底", "", "0.6.1", "falconpulse-agent-linux-amd64", ""},
+		{"没版本号", "gebaolei/FalconPulse", "", "x", ""},
+		{"没文件名", "gebaolei/FalconPulse", "0.6.1", "", ""},
+		{"只有 owner", "gebaolei", "0.6.1", "x", ""},
+	}
+	for _, c := range cases {
+		if got := githubAssetURL(c.repo, c.version, c.file); got != c.want {
+			t.Fatalf("%s: got %q want %q", c.name, got, c.want)
+		}
+	}
+}

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"path"
 	"strconv"
 	"strings"
 	"sync"
@@ -301,12 +302,16 @@ func (s *Server) handleUpgradeAgent(w http.ResponseWriter, r *http.Request, u *s
 		"target_build_time": plan.TargetTime,
 		"arch":              plan.Arch,
 		"size":              plan.File.Size,
-		"note":              "指令已下发，节点会自行下载校验并重启（最长 5 分钟），结果会写入告警中心",
+		"note":              "指令已下发，节点会自行下载校验并重启（跨境弱网可能要几分钟到几十分钟），结果会写入告警中心",
 	})
 }
 
 // sendUpgrade 通过节点的 WS 连接下发升级指令
 func (s *Server) sendUpgrade(nodeID int64, file release.FileMeta, target, arch string) error {
+	repo := ""
+	if st, err := s.store.GetSettings(); err == nil {
+		repo = st.AgentGitHubRepo
+	}
 	return s.hub.SendToAgent(nodeID, protocol.Envelope{
 		Type: protocol.MsgUpgrade,
 		Upgrade: &protocol.UpgradeCmd{
@@ -315,8 +320,20 @@ func (s *Server) sendUpgrade(nodeID int64, file release.FileMeta, target, arch s
 			Path:    file.Path, // 不带统一前缀，Agent 用自己的回连基址解析
 			SHA256:  file.SHA256,
 			Size:    file.Size,
+			// 境外机器拉国内服务器只有几 KB/s，同一个 Release 资产走 GitHub CDN 是 MB/s。
+			// sha256 仍按服务端清单校验，对不上 Agent 会自己换回服务端。
+			GitHubURL: githubAssetURL(repo, target, path.Base(file.Path)),
 		},
 	})
+}
+
+// githubAssetURL 拼 GitHub Release 的下载地址；仓库 / 版本 / 文件名缺任何一项就不给兜底
+func githubAssetURL(repo, version, file string) string {
+	repo, version, file = strings.TrimSpace(repo), strings.TrimSpace(version), strings.TrimSpace(file)
+	if repo == "" || version == "" || file == "" || !strings.Contains(repo, "/") {
+		return ""
+	}
+	return "https://github.com/" + repo + "/releases/download/v" + version + "/" + file
 }
 
 // waitUpgrade 等节点带着新构建回来。下载期间旧进程照常上报，所以只看“重连后上报的版本与构建时间”

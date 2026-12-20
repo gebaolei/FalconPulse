@@ -85,6 +85,10 @@ type UpgradeCmd struct {
 	Path    string `json:"path"`   // 例如 /downloads/falconpulse-agent-linux-amd64
 	SHA256  string `json:"sha256"` // 服务端实时计算，防弱网截断与中间人换包
 	Size    int64  `json:"size"`
+	// GitHubURL 可选兜底：同一份二进制在 GitHub Release 上的地址。
+	// 境外机器拉国内 Server 只有几 KB/s，走 GitHub CDN 是 MB/s；sha256 仍然按服务端清单校验，
+	// 对不上（比如 data/bin 是本地编译的）就自动换回服务端，不会装错包。
+	GitHubURL string `json:"github_url,omitempty"`
 }
 
 // HistoryPoint 历史趋势图数据点
@@ -145,4 +149,5 @@ type SystemSettings struct {
 	NotifyPanelURL     string `json:"notify_panel_url"`      // 面板外链前缀，非空时消息末尾带「打开监控面板」链接
 	PublicIPProbe      bool   `json:"public_ip_probe"`       // 纯内网兜底公网 IP 探测开关
 	PublicIPSource     string `json:"public_ip_source"`      // 公网 IP 探测地址；留空 = 按内置候选列表逐个试（改动重启生效）
+	AgentGitHubRepo    string `json:"agent_github_repo"`     // Agent 升级的 GitHub 兜底仓库（owner/repo）；留空 = 只从自己服务器下载
 }

@@ -289,18 +289,37 @@ func startUpgrade(conn *websocket.Conn, serverBase string, cmd protocol.UpgradeC
 		return
 	}
 
-	log.Printf("开始升级到 v%s (%s): %s", cmd.Version, cmd.Arch, cmd.Path)
-
 	ctx, cancel := context.WithTimeout(context.Background(), selfupdate.DefaultTimeout+30*time.Second)
 	defer cancel()
 
+	// 下载来源按“先自己服务器、再 GitHub、最后服务器不设熔断”的顺序试：
+	// 境内机器拉自己服务器是 MB/s，拉 GitHub 可能几十 KB/s 甚至卡死；境外正好反过来
+	// （实测跨境拉国内 Server 只有 2~8KB/s，6.8MB 要跑 4~7 分钟）。每个候选带自己的
+	// 低速熔断，跑不动就换下一个；sha256 始终按服务端清单校验，对不上就换来源。
+	// 三段时长 2+4+20 分钟，加起来仍在服务端 30 分钟确认窗口以内。
+	srvURL, err := selfupdate.DownloadURL(serverBase, cmd.Path)
+	if err != nil {
+		log.Printf("升级中止: %v（继续使用 %s 运行）", err, buildinfo.Version)
+		return
+	}
+	mirrors := []selfupdate.Mirror{
+		{URL: srvURL, MinSpeed: 50_000, Window: 20 * time.Second, MaxTime: 2 * time.Minute},
+	}
+	if u := strings.TrimSpace(cmd.GitHubURL); u != "" {
+		mirrors = append(mirrors, selfupdate.Mirror{URL: u, MinSpeed: 30_000, Window: 8 * time.Second, MaxTime: 4 * time.Minute})
+	}
+	// 前两个都被熔断掐掉时（比如服务器 40KB/s、GitHub 不通），最后慢也认，别把能装的机会丢掉
+	mirrors = append(mirrors, selfupdate.Mirror{URL: srvURL, MaxTime: 20 * time.Minute})
+
+	log.Printf("开始升级到 v%s (%s)：主源 %s，共 %d 个候选来源", cmd.Version, cmd.Arch, cmd.Path, len(mirrors))
+
 	res, err := selfupdate.Run(ctx, selfupdate.Options{
-		BaseURL: serverBase,
-		Path:    cmd.Path,
+		Mirrors: mirrors,
 		SHA256:  cmd.SHA256,
 		Size:    cmd.Size,
 		Version: cmd.Version,
 		MinSize: minAgentBinaryBytes,
+		Logf:    log.Printf,
 	})
 	if err != nil {
 		log.Printf("升级失败: %v（继续使用 %s 运行）", err, buildinfo.Version)
