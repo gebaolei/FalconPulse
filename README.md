@@ -2,6 +2,8 @@
 
 面向团队（~10 台服务器规模）的轻量级服务器探针工具。**Go + Vue 3 + SQLite（WAL）**，单二进制交付，零外部数据库依赖。
 
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
 ## 核心特性
 
 - **实时监控看板**：WebSocket 秒级推送，展示 CPU 使用率与核心数、内存、**多挂载点磁盘**、内网/公网 IP、实时网速与累计流量。
@@ -193,3 +195,23 @@ location /pulse/ {
 > ⚠️ 若把 `proxy_pass` 写成 `http://127.0.0.1:8080/;`（末尾带斜杠），nginx 会剥掉 `/pulse` 前缀，而本版本不回读 `X-Forwarded-Prefix`，会导致 SPA 路由与 API 全部失配。
 >
 > 独占域名 / 子域名时更简单的写法：`FP_BASE_PATH=` 挂到根路径，然后 `location / { proxy_pass http://127.0.0.1:8080; ... }`。
+
+## 开源协议
+
+[MIT](LICENSE) —— 随便用、随便改、可以闭源商用，保留版权声明即可。
+
+```
+Copyright (c) 2026 gebaolei
+```
+
+依赖也都以宽松许可为主（Vue / Vue Router / Vite / Tailwind 为 MIT，ECharts / TypeScript 为 Apache-2.0，
+gorilla/websocket、golang.org/x/crypto、modernc.org/sqlite 等为 BSD / MIT 类），与 MIT 兼容，不影响闭源商用。
+发布前想逐个核对依赖版本：
+
+```bash
+go list -m all                  # Go 依赖与版本
+npm --prefix web ls --depth=0   # 前端依赖与版本
+```
+
+数据与隐私：本工具不向外部上报任何指标。只有三处主动出网——通知推送（你配的飞书 / 企业微信 / Telegram）、
+可选的公网 IP 探测（ipify，可在系统设置里关掉）、Agent 升级时从你自己服务器下载二进制。
