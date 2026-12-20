@@ -82,7 +82,7 @@ curl -fsSL http://<SERVER>:8080/pulse/install.sh | sudo bash -s -- <NODE_TOKEN>
 > curl -fsSL https://<domain>/pulse/install.sh | sudo bash -s -- <NODE_TOKEN>
 >
 > # 想指定某个具体版本 / 内网镜像（这条路径不做哈希比对）
-> curl -fsSL https://<domain>/pulse/install.sh | sudo FP_AGENT_URL=https://github.com/gebaolei/FalconPulse/releases/download/v0.6.0/falconpulse-agent-linux-arm64 bash -s -- <NODE_TOKEN>
+> curl -fsSL https://<domain>/pulse/install.sh | sudo FP_AGENT_URL=https://github.com/gebaolei/FalconPulse/releases/download/v0.6.1/falconpulse-agent-linux-arm64 bash -s -- <NODE_TOKEN>
 >
 > # 境内机器嫌 GitHub 探测浪费时间
 > curl -fsSL http://<SERVER>:8080/pulse/install.sh | sudo FP_SOURCE=server bash -s -- <NODE_TOKEN>

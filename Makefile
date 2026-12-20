@@ -32,7 +32,7 @@ build-agents:
 build: server agent build-agents
 
 # 发版产物：server 与 agent 的 linux amd64/arm64 + Agent 清单 + sha256 + VERSION，全部进 dist/
-# CI 与本地发版用同一条命令：make dist VERSION=0.6.0 BUILD_TIME=2026-12-20T02:00:00Z
+# CI 与本地发版用同一条命令：make dist VERSION=0.6.1 BUILD_TIME=2026-12-20T02:00:00Z
 dist: web
 	mkdir -p dist data/bin
 	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="$(LDFLAGS)" -o dist/falconpulse-server-linux-amd64 ./cmd/server
