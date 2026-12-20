@@ -143,8 +143,8 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          notes="$(sed "s#__VER__|$SEMVER|g" <<'EOF'
-          全部 `CGO_ENABLED=0` 静态编译，不依赖 glibc 版本，扔到机器上 `chmod +x` 就能跑。
+          notes="$(sed "s|__VER__|$SEMVER|g" <<'EOF'
+          构建自 tag `v__VER__`，全部 `CGO_ENABLED=0` 静态编译，不依赖 glibc 版本，扔到机器上 `chmod +x` 就能跑。
 
           ## 跑 Server（单二进制，已内嵌前端）
 
