@@ -19,9 +19,9 @@ import (
 )
 
 const (
-	// upgradeConfirmWindow 升级确认窗口。跨境弱网下载 6~7MB 可能要几分钟，加上 systemd 拉起与重连，
-	// 给 5 分钟；超时不代表失败，只是没能确认，交给运维看事件流水处理。
-	upgradeConfirmWindow = 5 * time.Minute
+	// upgradeConfirmWindow 升级确认窗口。跨境弱网实测只有 2~8KB/s，6~7MB 可能要几十分钟，
+	// 加上 systemd 拉起与重连，给 30 分钟（与 Agent 侧下载超时对齐）；超时不代表失败，只是没能确认，交给运维看事件流水处理。
+	upgradeConfirmWindow = 30 * time.Minute
 	// upgradePollInterval 轮询节点上报版本的间隔
 	upgradePollInterval = 2 * time.Second
 	// upgradeAllStagger 批量升级时每个节点之间的间隔，避免同时下载打爆出口带宽

@@ -54,6 +54,14 @@ make build-agents
 curl -fsSL http://<SERVER>:8080/pulse/install.sh | sudo bash -s -- <NODE_TOKEN>
 ```
 
+> **境外机器下载慢怎么办**：跨境链路实测只有 2~8KB/s，6.5MB 的二进制要下十几到几十分钟，而且会被中途 RST。脚本已内置：失败重试 6 次 + `Range` 断点续传（实测下载端点返回 `206`✓）+ 连续 60s 低于 2KB/s 就断开重来，拉完还会先跑一次 `-print-version` 确认二进制没被截断。实在拉不动就用 `FP_AGENT_URL` 改从镜像 / GitHub Release 拉（这个路径不做 sha256 比对，自己保证来源可信）：
+>
+> ```bash
+> curl -fsSL https://<domain>/pulse/install.sh | sudo FP_AGENT_URL=https://github.com/gebaolei/FalconPulse/releases/download/v0.5.0/falconpulse-agent-linux-arm64 bash -s -- <NODE_TOKEN>
+> ```
+>
+> 界面上的「一键升级」同样照弱网改过：Agent 下载超时 3 分钟 → **30 分钟**，服务端确认窗口 5 分钟 → **30 分钟**（两边对齐，否则慢链路下必然误报“未完成”）。
+
 ## 统一 URL 前缀（默认 `/pulse`）
 
 Server 把**前端页面、`/api`、WebSocket、`install.sh`、`/downloads` 整套挂到前缀下**，方便在 nginx 里用单个 `location` 与同域其他服务共存：

@@ -24,7 +24,9 @@ import (
 
 const (
 	// DefaultTimeout 跨境弱网下载 6~7MB 二进制的兜底超时
-	DefaultTimeout = 3 * time.Minute
+	// 实测跨境链路（境外机器拉国内 Server）只有 2~8KB/s，6~7MB 要跑十几到几十分钟，
+	// 3 分钟根本不够；这里给足 30 分钟，下载失败旧版本照常跑，不会刷坏。
+	DefaultTimeout = 30 * time.Minute
 	// defaultMaxDownload 服务端没给 size 时的下载上限
 	defaultMaxDownload = 64 << 20
 	// BackupSuffix 上一版二进制的备份后缀，手动回滚用
