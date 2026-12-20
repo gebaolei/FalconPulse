@@ -31,7 +31,7 @@ build-agents:
 
 build: server agent build-agents
 
-# 发版产物：server 与 agent 的 linux amd64/arm64 + Agent 清单 + sha256，全部进 dist/
+# 发版产物：server 与 agent 的 linux amd64/arm64 + Agent 清单 + sha256 + VERSION，全部进 dist/
 # CI 与本地发版用同一条命令：make dist VERSION=0.6.0 BUILD_TIME=2026-12-20T02:00:00Z
 dist: web
 	mkdir -p dist data/bin
@@ -39,7 +39,10 @@ dist: web
 	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="$(LDFLAGS)" -o dist/falconpulse-server-linux-arm64 ./cmd/server
 	$(MAKE) build-agents BUILD_TIME="$(BUILD_TIME)"
 	cp data/bin/falconpulse-agent-linux-amd64 data/bin/falconpulse-agent-linux-arm64 data/bin/manifest.json dist/
-	cd dist && rm -f sha256sums.txt && sha256sum falconpulse-server-linux-* falconpulse-agent-linux-* manifest.json > sha256sums.txt
+	# VERSION 作为 Release 资产一起发：install.sh 先探 GitHub 上的版本号，
+	# 用 $(VERSION) 而不是 cat VERSION —— CI 是拿 tag 覆盖 VERSION 的，写文件内容会错位
+	echo $(VERSION) > dist/VERSION
+	cd dist && rm -f sha256sums.txt && sha256sum falconpulse-server-linux-* falconpulse-agent-linux-* manifest.json VERSION > sha256sums.txt
 
 clean:
 	rm -rf bin cmd/server/dist dist

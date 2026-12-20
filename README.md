@@ -54,13 +54,44 @@ make build-agents
 curl -fsSL http://<SERVER>:8080/pulse/install.sh | sudo bash -s -- <NODE_TOKEN>
 ```
 
-> **境外机器下载慢怎么办**：跨境链路实测只有 2~8KB/s，6.5MB 的二进制要下十几到几十分钟，而且会被中途 RST。脚本已内置：失败重试 6 次 + `Range` 断点续传（实测下载端点返回 `206`✓）+ 连续 60s 低于 2KB/s 就断开重来，拉完还会先跑一次 `-print-version` 确认二进制没被截断。实在拉不动就用 `FP_AGENT_URL` 改从镜像 / GitHub Release 拉（这个路径不做 sha256 比对，自己保证来源可信）：
+> **Agent 从哪儿下载（脚本自动选）**：跨境链路实测只有 2~8KB/s，6.5MB 的二进制从国内服务器要下十几到几十分钟，还会中途 RST；GitHub Release 有 CDN，境外反而快得多。所以脚本按这个顺序解析来源：
+>
+> 1. `FP_AGENT_URL=...` —— 你指定了就只用它（**不做 sha256 比对**，自己保证来源可信）；
+> 2. `FP_SOURCE=server` —— 只用自己服务器（境内机器一般这个最快，MB/s 级）；
+> 3. `FP_SOURCE=github` —— 只用 GitHub Release，拉不通就直接退出（不静默回落）；
+> 4. 默认 `auto` —— **先探 GitHub 上的版本号**（Release 资产 `VERSION`，没有就读仓库 `main` 分支的 `VERSION`），拉到对应 Release 的 `sha256sums.txt` 比对哈希，装完前还会 `-print-version` 确认版本号一致、二进制跑得起来；任何一环不对（不通 / 太慢 / 哈希不一致 / 版本对不上）就换自己服务器兜底。
+>
+> 两个坑注意：
+> - **境内机器 GitHub 未必更快**，所以 GitHub 只给一次限时尝试（`FP_GH_MAX_TIME`，默认 180s），超时立刻换服务端，不会为了「源看起来更正规」多等几分钟；
+> - **`main` 的 `VERSION` 可能领先于已发布的 Release**（比如 VERSION 提交先合、tag 还没打），这时 `releases/download/v<新版本>/...` 会 404 —— 脚本拿不到 `sha256sums.txt` 就自动回落服务端，不会装错包。`make dist` 会把 `VERSION` 一起当 Release 资产发（内容取构建时的版本号，不读文件，避免 tag 覆盖 VERSION 时错位），所以新版本起走的是「和二进制同源的 VERSION」。
+>
+> 脚本环境变量一览（都是 `sudo FP_XXX=... bash` 这样传）：
+>
+> | 变量 | 默认 | 作用 |
+> | :--- | :--- | :--- |
+> | `FP_AGENT_URL` | 空 | 钉死下载地址（镜像 / 内网分发），优先级最高 |
+> | `FP_SOURCE` | `auto` | `auto` / `server` / `github` |
+> | `FP_GH_REPO` | `gebaolei/FalconPulse` | GitHub 来源的仓库，fork 后改成自己的 |
+> | `FP_GH_MAX_TIME` | `180` | GitHub 单次尝试总时长上限（秒），超时换服务端 |
+> | `FP_DRY` | `0` | `1` 时只解析来源 + 下载校验，不写 `/opt/falconpulse`、不动 systemd，先验一把很好用 |
+>
+> 弱网兜底也都在：失败重试 6 次 + `Range` 断点续传（实测下载端点返回 `206`✓）+ 连续 60s 低于 2KB/s 就断开重来；GitHub 这条路径整体限时，服务端那条路径才有断点续传（压缩流上的 `Range` 偏移不可靠，所以两边都不带 `--compressed`）。
 >
 > ```bash
+> # 境外机器：默认就会先走 GitHub，一般什么都不用加
+> curl -fsSL https://<domain>/pulse/install.sh | sudo bash -s -- <NODE_TOKEN>
+>
+> # 想指定某个具体版本 / 内网镜像（这条路径不做哈希比对）
 > curl -fsSL https://<domain>/pulse/install.sh | sudo FP_AGENT_URL=https://github.com/gebaolei/FalconPulse/releases/download/v0.6.0/falconpulse-agent-linux-arm64 bash -s -- <NODE_TOKEN>
+>
+> # 境内机器嫌 GitHub 探测浪费时间
+> curl -fsSL http://<SERVER>:8080/pulse/install.sh | sudo FP_SOURCE=server bash -s -- <NODE_TOKEN>
+>
+> # 先看会装哪一份，不动机器
+> curl -fsSL http://<SERVER>:8080/pulse/install.sh | sudo FP_DRY=1 bash -s -- <NODE_TOKEN>
 > ```
 >
-> 界面上的「一键升级」同样照弱网改过：Agent 下载超时 3 分钟 → **30 分钟**，服务端确认窗口 5 分钟 → **30 分钟**（两边对齐，否则慢链路下必然误报“未完成”）。
+> 界面上的「一键升级」同样照弱网改过：Agent 下载超时 3 分钟 → **30 分钟**，服务端确认窗口 5 分钟 → **30 分钟**（两边对齐，否则慢链路下必然误报“未完成”）。Agent 走的是服务端 `manifest.json` 里的地址（版本、哈希都由服务端说了算），境外嫌慢就用上面这条 `install.sh` 命令重装，效果一样。
 
 ## 统一 URL 前缀（默认 `/pulse`）
 
