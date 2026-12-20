@@ -1,0 +1,2249 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>falconPulse - 轻量级服务器探针控制台</title>
+  <!-- Tailwind CSS CDN -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- 字体预加载 -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <!-- Chart.js 用于历史大图表 -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'system-ui', 'sans-serif'],
+            mono: ['JetBrains Mono', 'monospace'],
+          },
+          animation: {
+            'pulse-subtle': 'pulse 3s cubic-bezier(0.4, 0, 0.6, 1) infinite',
+            'ping-slow': 'ping 2.5s cubic-bezier(0, 0, 0.2, 1) infinite',
+          }
+        }
+      }
+    }
+  </script>
+  
+  <style>
+    /* CSS 变量：明亮 (Light) 与 暗黑 (Dark) 主题核心色板 */
+    :root {
+      --bg-base: #f8fafc;
+      --bg-grid-color: rgba(15, 23, 42, 0.04);
+      --header-bg: rgba(255, 255, 255, 0.82);
+      --header-border: rgba(226, 232, 240, 0.85);
+
+      /* 毛玻璃主卡片 */
+      --glass-bg: rgba(255, 255, 255, 0.72);
+      --glass-bg-hover: rgba(255, 255, 255, 0.90);
+      --glass-border: rgba(203, 213, 225, 0.6);
+      --glass-border-hover: rgba(14, 165, 233, 0.45);
+      --glass-shadow: 0 10px 25px -5px rgba(15, 23, 42, 0.06), 0 4px 10px -3px rgba(15, 23, 42, 0.03);
+      --glass-shadow-hover: 0 20px 35px -10px rgba(14, 165, 233, 0.12), 0 10px 15px -3px rgba(15, 23, 42, 0.04);
+
+      /* 次级毛玻璃面板 (内嵌磁盘、标签、代码块) */
+      --sub-glass-bg: rgba(241, 245, 249, 0.75);
+      --sub-glass-border: rgba(226, 232, 240, 0.85);
+
+      /* 文字色彩系统 */
+      --text-main: #0f172a;
+      --text-secondary: #334155;
+      --text-muted: #64748b;
+      --text-faint: #94a3b8;
+
+      /* 进度条底槽与交互控件底色 */
+      --track-bg: #e2e8f0;
+      --pill-bg: rgba(241, 245, 249, 0.9);
+      --pill-border: rgba(226, 232, 240, 0.9);
+      --pill-text: #475569;
+
+      /* 图表网格 */
+      --chart-grid: #e2e8f0;
+      --chart-tick: #64748b;
+    }
+
+    html.dark {
+      --bg-base: #07090e;
+      --bg-grid-color: rgba(255, 255, 255, 0.025);
+      --header-bg: rgba(7, 9, 14, 0.82);
+      --header-border: rgba(255, 255, 255, 0.08);
+
+      /* 毛玻璃主卡片 */
+      --glass-bg: rgba(15, 20, 31, 0.62);
+      --glass-bg-hover: rgba(20, 27, 42, 0.78);
+      --glass-border: rgba(255, 255, 255, 0.07);
+      --glass-border-hover: rgba(56, 189, 248, 0.4);
+      --glass-shadow: 0 12px 30px -8px rgba(0, 0, 0, 0.6), 0 4px 10px -2px rgba(0, 0, 0, 0.3);
+      --glass-shadow-hover: 0 20px 40px -10px rgba(14, 165, 233, 0.18), 0 8px 16px -4px rgba(0, 0, 0, 0.4);
+
+      /* 次级毛玻璃面板 */
+      --sub-glass-bg: rgba(10, 13, 21, 0.65);
+      --sub-glass-border: rgba(255, 255, 255, 0.05);
+
+      /* 文字色彩系统 */
+      --text-main: #f8fafc;
+      --text-secondary: #cbd5e1;
+      --text-muted: #94a3b8;
+      --text-faint: #64748b;
+
+      /* 进度条底槽与交互控件底色 */
+      --track-bg: #1e293b;
+      --pill-bg: rgba(15, 20, 31, 0.85);
+      --pill-border: rgba(255, 255, 255, 0.08);
+      --pill-text: #94a3b8;
+
+      /* 图表网格 */
+      --chart-grid: #1e293b;
+      --chart-tick: #64748b;
+    }
+
+    body {
+      background-color: var(--bg-base);
+      color: var(--text-main);
+      font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+      transition: background-color 0.3s ease, color 0.3s ease;
+    }
+
+    /* 网格背景 */
+    .bg-grid {
+      background-size: 32px 32px;
+      background-image: 
+        linear-gradient(to right, var(--bg-grid-color) 1px, transparent 1px),
+        linear-gradient(to bottom, var(--bg-grid-color) 1px, transparent 1px);
+    }
+
+    /* 毛玻璃卡片核心样式 (Glassmorphism) */
+    .glass-card {
+      background-color: var(--glass-bg);
+      backdrop-filter: blur(18px) saturate(190%);
+      -webkit-backdrop-filter: blur(18px) saturate(190%);
+      border: 1px solid var(--glass-border);
+      box-shadow: var(--glass-shadow);
+      transition: all 0.28s cubic-bezier(0.4, 0, 0.2, 1);
+    }
+    .glass-card:hover {
+      background-color: var(--glass-bg-hover);
+      border-color: var(--glass-border-hover);
+      box-shadow: var(--glass-shadow-hover);
+    }
+
+    /* 内嵌次级毛玻璃样式 */
+    .glass-sub {
+      background-color: var(--sub-glass-bg);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      border: 1px solid var(--sub-glass-border);
+    }
+
+    /* 滚动条 */
+    ::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    ::-webkit-scrollbar-track {
+      background: transparent;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: var(--text-faint);
+      border-radius: 9999px;
+      opacity: 0.5;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: var(--text-muted);
+    }
+  </style>
+</head>
+<body class="min-h-screen bg-grid font-sans antialiased selection:bg-cyan-500/30 selection:text-cyan-400">
+
+  <!-- 全局顶部导航栏 (毛玻璃悬浮) -->
+  <header class="sticky top-0 z-30 border-b backdrop-blur-2xl transition-colors duration-300" style="background-color: var(--header-bg); border-color: var(--header-border);">
+    <div class="mx-auto flex h-16 max-w-7xl items-center justify-between px-4 sm:px-6">
+      
+      <!-- Logo 与 品牌标题 -->
+      <div class="flex items-center gap-6">
+        <a href="javascript:void(0)" onclick="switchTab('overview')" class="group flex items-center gap-3">
+          <div class="relative flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-cyan-500 to-blue-600 shadow-lg shadow-cyan-500/25 transition-transform group-hover:scale-105">
+            <svg class="h-5 w-5 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M13 10V3L4 14h7v7l9-11h-7z"/>
+            </svg>
+          </div>
+          <div>
+            <div class="flex items-center gap-2">
+              <span class="text-base font-bold tracking-tight" style="color: var(--text-main);">falconPulse</span>
+              <span class="rounded-full bg-cyan-500/10 px-2 py-0.5 text-[10px] font-semibold text-cyan-500 dark:text-cyan-400 border border-cyan-500/20">PROBE</span>
+            </div>
+            <p class="text-[11px] hidden sm:block" style="color: var(--text-muted);">轻量级团队服务器探针系统</p>
+          </div>
+        </a>
+
+        <!-- 顶部主导航 Tab -->
+        <nav class="hidden md:flex items-center gap-1 rounded-xl p-1 glass-sub">
+          <button onclick="switchTab('overview')" id="nav-overview" class="tab-btn flex items-center gap-2 rounded-lg px-3.5 py-1.5 text-xs font-semibold shadow-sm transition-all bg-sky-500/15 text-sky-600 dark:bg-slate-800 dark:text-white">
+            <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2V6zM14 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2V6zM4 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2v-2zM14 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2v-2z"/></svg>
+            节点看板
+          </button>
+          <button onclick="switchTab('detail')" id="nav-detail" class="tab-btn flex items-center gap-2 rounded-lg px-3.5 py-1.5 text-xs font-medium transition-all" style="color: var(--text-muted);">
+            <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z"/></svg>
+            节点详情
+          </button>
+          <button onclick="switchTab('alerts')" id="nav-alerts" class="tab-btn flex items-center gap-2 rounded-lg px-3.5 py-1.5 text-xs font-medium transition-all" style="color: var(--text-muted);">
+            <div class="relative">
+              <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9"/></svg>
+              <span class="absolute -top-1 -right-1 h-2 w-2 rounded-full bg-rose-500"></span>
+            </div>
+            告警中心
+          </button>
+          <button onclick="switchTab('settings')" id="nav-settings" class="tab-btn flex items-center gap-2 rounded-lg px-3.5 py-1.5 text-xs font-medium transition-all" style="color: var(--text-muted);">
+            <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/></svg>
+            系统设置
+          </button>
+        </nav>
+      </div>
+
+      <!-- 右侧控制项：主题切换、WS 指示灯、添加节点、用户 -->
+      <div class="flex items-center gap-3">
+        
+        <!-- 💡 明亮 / 暗黑 风格切换器 -->
+        <button onclick="toggleTheme()" id="theme-btn" class="glass-sub flex h-9 items-center gap-2 rounded-xl px-3 text-xs font-semibold transition hover:scale-105 active:scale-95" title="切换明亮 / 暗黑风格">
+          <!-- 太阳 Icon (暗黑模式下显示，提示切换至明亮) -->
+          <svg id="icon-sun" class="h-4 w-4 text-amber-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 3v1m0 16v1m9-9h-1M4 12H3m15.364 6.364l-.707-.707M6.343 6.343l-.707-.707m12.728 0l-.707.707M6.343 17.657l-.707.707M16 12a4 4 0 11-8 0 4 4 0 018 0z" />
+          </svg>
+          <!-- 月亮 Icon (明亮模式下显示，提示切换至暗黑) -->
+          <svg id="icon-moon" class="hidden h-4 w-4 text-indigo-500" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M20.354 15.354A9 9 0 018.646 3.646 9.003 9.003 0 0012 21a9.003 9.003 0 008.354-5.646z" />
+          </svg>
+          <span id="theme-label" class="text-xs" style="color: var(--text-secondary);">暗黑模式</span>
+        </button>
+
+        <!-- 实时 WS 指示灯 -->
+        <div class="hidden sm:flex items-center gap-2 rounded-full border border-emerald-500/20 bg-emerald-500/10 px-3 py-1 text-xs text-emerald-500 dark:text-emerald-400">
+          <span class="relative flex h-2 w-2">
+            <span class="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75"></span>
+            <span class="relative inline-flex h-2 w-2 rounded-full bg-emerald-500"></span>
+          </span>
+          <span class="font-mono font-medium">WS 实时</span>
+        </div>
+
+        <!-- 添加节点按钮 -->
+        <button onclick="openAddNodeModal()" class="flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 px-3.5 py-1.5 text-xs font-semibold text-white shadow-lg shadow-cyan-500/20 transition-all hover:brightness-110 active:scale-95">
+          <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
+          <span>添加节点</span>
+        </button>
+
+        <!-- 用户名 -->
+        <div class="flex items-center gap-2 border-l pl-3" style="border-color: var(--header-border);">
+          <div class="flex h-8 w-8 items-center justify-center rounded-lg text-xs font-bold font-mono bg-sky-500/10 text-sky-500 border border-sky-500/20">
+            AD
+          </div>
+          <span class="hidden md:inline text-xs font-medium" style="color: var(--text-secondary);">admin</span>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- 主体内容 -->
+  <main class="mx-auto max-w-7xl px-4 py-6 sm:px-6 space-y-6">
+
+    <!-- ========================================== -->
+    <!-- 视图 1：看板总览 (OVERVIEW) -->
+    <!-- ========================================== -->
+    <section id="view-overview" class="space-y-6">
+      
+      <!-- 顶部 4 大核心指标卡片 (毛玻璃玻璃拟态) -->
+      <div class="grid grid-cols-2 gap-4 lg:grid-cols-4">
+        
+        <!-- KPI 1: 探针拓扑健康度 -->
+        <div class="glass-card relative overflow-hidden rounded-2xl p-5">
+          <div class="flex items-center justify-between text-xs font-medium" style="color: var(--text-muted);">
+            <span>探针节点拓扑</span>
+            <span class="flex items-center gap-1 text-emerald-500 font-mono text-[11px] font-semibold">
+              <span class="h-1.5 w-1.5 rounded-full bg-emerald-500"></span> 91.7% 健康
+            </span>
+          </div>
+          <div class="mt-2 flex items-baseline gap-2">
+            <span class="font-mono text-3xl font-bold tracking-tight" style="color: var(--text-main);">12</span>
+            <span class="text-xs" style="color: var(--text-faint);">台节点</span>
+          </div>
+          <div class="mt-3 flex items-center gap-3 text-xs font-mono font-medium">
+            <span class="text-emerald-500">● 10 在线</span>
+            <span class="text-amber-500">▲ 1 抖动</span>
+            <span class="text-rose-500">✕ 1 离线</span>
+          </div>
+          <!-- 底部细色条 -->
+          <div class="mt-3 flex h-1.5 w-full overflow-hidden rounded-full" style="background-color: var(--track-bg);">
+            <div class="bg-emerald-500" style="width: 83.3%"></div>
+            <div class="bg-amber-400" style="width: 8.3%"></div>
+            <div class="bg-rose-500" style="width: 8.4%"></div>
+          </div>
+        </div>
+
+        <!-- KPI 2: 在线集群算力均值 -->
+        <div class="glass-card relative overflow-hidden rounded-2xl p-5">
+          <div class="flex items-center justify-between text-xs font-medium" style="color: var(--text-muted);">
+            <span>集群算力负载</span>
+            <span class="text-xs font-mono font-semibold text-cyan-500">64 Cores</span>
+          </div>
+          <div class="mt-2 flex items-baseline gap-3">
+            <div class="flex items-baseline gap-1">
+              <span class="text-xs font-mono" style="color: var(--text-faint);">CPU</span>
+              <span class="font-mono text-3xl font-bold" style="color: var(--text-main);">28.4</span>
+              <span class="text-xs" style="color: var(--text-faint);">%</span>
+            </div>
+            <div class="flex items-baseline gap-1 border-l pl-3" style="border-color: var(--header-border);">
+              <span class="text-xs font-mono" style="color: var(--text-faint);">RAM</span>
+              <span class="font-mono text-2xl font-bold" style="color: var(--text-secondary);">46.2</span>
+              <span class="text-xs" style="color: var(--text-faint);">%</span>
+            </div>
+          </div>
+          <div class="mt-3 flex items-center justify-between text-xs" style="color: var(--text-muted);">
+            <span>Load(1m): <b class="font-mono font-semibold" style="color: var(--text-secondary);">1.42</b></span>
+            <span>Swap: <b class="font-mono font-semibold" style="color: var(--text-secondary);">3.1%</b></span>
+          </div>
+          <div class="mt-3 h-1.5 w-full overflow-hidden rounded-full" style="background-color: var(--track-bg);">
+            <div class="h-full bg-gradient-to-r from-cyan-400 to-blue-500 rounded-full" style="width: 28.4%"></div>
+          </div>
+        </div>
+
+        <!-- KPI 3: 实时网络吞吐 -->
+        <div class="glass-card relative overflow-hidden rounded-2xl p-5">
+          <div class="flex items-center justify-between text-xs font-medium" style="color: var(--text-muted);">
+            <span>实时聚合网速</span>
+            <span class="animate-pulse-subtle font-mono text-[11px] text-sky-500 font-semibold">● 差分速率</span>
+          </div>
+          <div class="mt-2 flex flex-col gap-1">
+            <div class="flex items-center justify-between font-mono">
+              <span class="flex items-center gap-1.5 text-xs text-emerald-500 font-medium">
+                <svg class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M5 10l7-7m0 0l7 7m-7-7v18"/></svg>
+                发送 (Tx)
+              </span>
+              <span class="text-lg font-bold" style="color: var(--text-main);" id="stat-net-up">18.4 MB/s</span>
+            </div>
+            <div class="flex items-center justify-between font-mono">
+              <span class="flex items-center gap-1.5 text-xs text-sky-500 font-medium">
+                <svg class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M19 14l-7 7m0 0l-7-7m7 7V3"/></svg>
+                接收 (Rx)
+              </span>
+              <span class="text-lg font-bold" style="color: var(--text-main);" id="stat-net-dn">46.8 MB/s</span>
+            </div>
+          </div>
+          <div class="mt-2 flex justify-between border-t pt-1.5 text-[11px] font-mono" style="border-color: var(--header-border); color: var(--text-muted);">
+            <span>今日累计: 1.84 TB</span>
+            <span>RTT 均值: 38ms</span>
+          </div>
+        </div>
+
+        <!-- KPI 4: 弱网防抖与存储策略 -->
+        <div class="glass-card relative overflow-hidden rounded-2xl p-5">
+          <div class="flex items-center justify-between text-xs font-medium" style="color: var(--text-muted);">
+            <span>弱网防抖 & 存储</span>
+            <span class="rounded px-1.5 py-0.5 text-[10px] font-mono font-medium glass-sub">WAL Mode</span>
+          </div>
+          <div class="mt-2 flex items-baseline gap-2">
+            <span class="font-mono text-3xl font-bold" style="color: var(--text-main);">60<span class="text-base font-normal" style="color: var(--text-muted);">s</span></span>
+            <span class="text-xs" style="color: var(--text-muted);">离线宽限期</span>
+          </div>
+          <div class="mt-3 flex items-center justify-between text-xs font-mono" style="color: var(--text-muted);">
+            <span>原始 30s: 7 天</span>
+            <span>聚合 5m: 90 天</span>
+          </div>
+          <div class="mt-2 text-[11px]" style="color: var(--text-muted);">
+            预估 SQLite 磁盘占用: <span class="font-mono font-semibold text-cyan-500">~148 MB</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- 工具栏：分组过滤、搜索、视图切换 -->
+      <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        
+        <!-- 分组 Pill 选项 -->
+        <div class="flex flex-wrap items-center gap-1.5">
+          <button onclick="setFilterGroup('all')" class="group-btn active flex items-center gap-1.5 rounded-xl border border-cyan-500/30 bg-cyan-500/10 px-3 py-1.5 text-xs font-semibold text-cyan-500 dark:text-cyan-400 transition">
+            全部节点 <span class="rounded-full bg-cyan-500/20 px-1.5 py-0.2 text-[10px]">12</span>
+          </button>
+          <button onclick="setFilterGroup('sg')" class="group-btn flex items-center gap-1.5 rounded-xl glass-sub px-3 py-1.5 text-xs font-medium transition hover:scale-105" style="color: var(--text-secondary);">
+            🇸🇬 新加坡 <span class="rounded-full px-1.5 py-0.2 text-[10px] opacity-75">4</span>
+          </button>
+          <button onclick="setFilterGroup('us')" class="group-btn flex items-center gap-1.5 rounded-xl glass-sub px-3 py-1.5 text-xs font-medium transition hover:scale-105" style="color: var(--text-secondary);">
+            🇺🇸 硅谷 <span class="rounded-full px-1.5 py-0.2 text-[10px] opacity-75">3</span>
+          </button>
+          <button onclick="setFilterGroup('jp')" class="group-btn flex items-center gap-1.5 rounded-xl glass-sub px-3 py-1.5 text-xs font-medium transition hover:scale-105" style="color: var(--text-secondary);">
+            🇯🇵 东京 <span class="rounded-full px-1.5 py-0.2 text-[10px] opacity-75">2</span>
+          </button>
+          <button onclick="setFilterGroup('cn')" class="group-btn flex items-center gap-1.5 rounded-xl glass-sub px-3 py-1.5 text-xs font-medium transition hover:scale-105" style="color: var(--text-secondary);">
+            🇨🇳 国内机房 <span class="rounded-full px-1.5 py-0.2 text-[10px] opacity-75">3</span>
+          </button>
+          <button onclick="setFilterGroup('issue')" class="group-btn flex items-center gap-1.5 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-1.5 text-xs font-semibold text-rose-500 dark:text-rose-400 hover:bg-rose-500/20 transition">
+            ⚠️ 异常与抖动 <span class="rounded-full bg-rose-500/20 px-1.5 py-0.2 text-[10px]">2</span>
+          </button>
+        </div>
+
+        <!-- 搜索框与卡片/表格切换 -->
+        <div class="flex items-center gap-3">
+          <div class="relative w-full sm:w-56">
+            <svg class="absolute left-3 top-2.5 h-3.5 w-3.5 text-slate-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/>
+            </svg>
+            <input type="text" oninput="handleSearch(this.value)" placeholder="搜索节点、IP..." class="glass-sub w-full rounded-xl pl-8 pr-3 py-1.5 text-xs outline-none transition focus:border-cyan-500 focus:ring-1 focus:ring-cyan-500" style="color: var(--text-main);">
+          </div>
+
+          <div class="glass-sub flex rounded-xl p-0.5">
+            <button onclick="setViewMode('grid')" id="view-mode-grid" class="rounded-lg p-1.5 text-cyan-500 dark:text-cyan-400 bg-sky-500/15 dark:bg-slate-800 shadow transition" title="卡片视图">
+              <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2V6zM14 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2V6zM4 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2v-2zM14 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2v-2z"/></svg>
+            </button>
+            <button onclick="setViewMode('table')" id="view-mode-table" class="rounded-lg p-1.5 text-slate-400 transition hover:text-cyan-500" title="密集表格视图">
+              <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 10h16M4 14h16M4 18h16"/></svg>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- ============================================== -->
+      <!-- 卡片网格视图 (Grid Mode - 高级毛玻璃效果) -->
+      <!-- ============================================== -->
+      <div id="nodes-grid" class="grid grid-cols-1 gap-5 md:grid-cols-2 lg:grid-cols-3">
+        
+        <!-- 节点 1：在线 / 多磁盘 / 动态波形 -->
+        <div onclick="selectNodeAndDetail(1)" class="glass-card group relative cursor-pointer overflow-hidden rounded-2xl p-5 hover:-translate-y-1">
+          <!-- 顶部状态行 -->
+          <div class="flex items-start justify-between gap-3">
+            <div class="flex items-center gap-2.5">
+              <span class="relative flex h-3 w-3">
+                <span class="absolute inline-flex h-full w-full animate-ping-slow rounded-full bg-emerald-400 opacity-60"></span>
+                <span class="relative inline-flex h-3 w-3 rounded-full bg-emerald-500 shadow-sm shadow-emerald-500/50"></span>
+              </span>
+              <div>
+                <div class="flex items-center gap-2">
+                  <h3 class="font-bold text-sm transition group-hover:text-cyan-500" style="color: var(--text-main);">sg-prod-api-01</h3>
+                  <span class="glass-sub rounded px-1.5 py-0.5 text-[10px] font-mono" style="color: var(--text-muted);">4C / 8G</span>
+                </div>
+                <div class="mt-0.5 flex items-center gap-2 text-xs font-mono" style="color: var(--text-muted);">
+                  <span>🇸🇬 新加坡</span>
+                  <span>·</span>
+                  <span>10.0.1.24</span>
+                  <span>·</span>
+                  <span class="text-cyan-500 dark:text-cyan-400 font-semibold">149.28.12.8</span>
+                </div>
+              </div>
+            </div>
+            <div class="flex flex-col items-end">
+              <span class="rounded-full bg-emerald-500/10 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-500 dark:text-emerald-400 border border-emerald-500/20">在线</span>
+              <span class="mt-1 font-mono text-[10px]" style="color: var(--text-faint);">RTT 24ms</span>
+            </div>
+          </div>
+
+          <!-- 动态进度与走势波形 -->
+          <div class="mt-4 space-y-3">
+            <!-- CPU -->
+            <div>
+              <div class="flex justify-between text-xs font-mono">
+                <span style="color: var(--text-muted);">CPU 使用率</span>
+                <span class="font-bold node-cpu-val" style="color: var(--text-main);">34.2%</span>
+              </div>
+              <div class="mt-1.5 flex items-center gap-2">
+                <div class="h-2 flex-1 overflow-hidden rounded-full" style="background-color: var(--track-bg);">
+                  <div class="h-full rounded-full bg-gradient-to-r from-cyan-400 to-blue-500 transition-all duration-500 node-cpu-bar" style="width: 34.2%"></div>
+                </div>
+                <!-- 迷你 SVG 走势波形 -->
+                <svg class="h-4 w-12 text-cyan-500 dark:text-cyan-400 stroke-current fill-none stroke-[1.8]" viewBox="0 0 48 16">
+                  <path d="M0,12 Q8,14 16,8 T32,6 T48,9"/>
+                </svg>
+              </div>
+            </div>
+
+            <!-- 内存 -->
+            <div>
+              <div class="flex justify-between text-xs font-mono">
+                <span style="color: var(--text-muted);">内存 (3.9 / 8.0 GB)</span>
+                <span class="font-bold" style="color: var(--text-main);">48.7%</span>
+              </div>
+              <div class="mt-1.5 h-2 w-full overflow-hidden rounded-full" style="background-color: var(--track-bg);">
+                <div class="h-full rounded-full bg-gradient-to-r from-purple-400 to-indigo-500 transition-all duration-500" style="width: 48.7%"></div>
+              </div>
+            </div>
+
+            <!-- 多磁盘挂载点概览 (毛玻璃次级卡片) -->
+            <div class="space-y-1.5">
+              <div class="flex justify-between text-xs font-mono">
+                <span class="flex items-center gap-1" style="color: var(--text-muted);">
+                  磁盘挂载点 <span class="glass-sub rounded px-1 text-[10px]">2 挂载</span>
+                </span>
+                <span class="font-medium" style="color: var(--text-secondary);">最高 62%</span>
+              </div>
+              <div class="grid grid-cols-2 gap-2 text-[11px] font-mono">
+                <div class="glass-sub rounded-xl p-2.5">
+                  <div class="flex justify-between" style="color: var(--text-muted);">
+                    <span class="truncate font-semibold" style="color: var(--text-main);">/ (系统)</span>
+                    <span class="text-cyan-500 dark:text-cyan-400 font-bold">42%</span>
+                  </div>
+                  <div class="mt-1.5 h-1 w-full overflow-hidden rounded-full" style="background-color: var(--track-bg);">
+                    <div class="h-full bg-cyan-400" style="width: 42%"></div>
+                  </div>
+                </div>
+                <div class="glass-sub rounded-xl p-2.5">
+                  <div class="flex justify-between" style="color: var(--text-muted);">
+                    <span class="truncate font-semibold" style="color: var(--text-main);">/data (NVMe)</span>
+                    <span class="text-amber-500 font-bold">62%</span>
+                  </div>
+                  <div class="mt-1.5 h-1 w-full overflow-hidden rounded-full" style="background-color: var(--track-bg);">
+                    <div class="h-full bg-amber-400" style="width: 62%"></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 底部网速与在线时长 -->
+          <div class="mt-4 flex items-center justify-between border-t pt-3 text-xs font-mono" style="border-color: var(--header-border); color: var(--text-muted);">
+            <div class="flex items-center gap-3">
+              <span class="flex items-center gap-1 text-emerald-500 font-semibold">
+                <span>↑</span> <span class="node-net-up">1.8 MB/s</span>
+              </span>
+              <span class="flex items-center gap-1 text-sky-500 font-semibold">
+                <span>↓</span> <span class="node-net-dn">4.2 MB/s</span>
+              </span>
+            </div>
+            <span>42天18时</span>
+          </div>
+        </div>
+
+        <!-- 节点 2：在线 / 服务端自监控 (内置) -->
+        <div onclick="selectNodeAndDetail(2)" class="glass-card group relative cursor-pointer overflow-hidden rounded-2xl p-5 hover:-translate-y-1">
+          <div class="flex items-start justify-between gap-3">
+            <div class="flex items-center gap-2.5">
+              <span class="relative flex h-3 w-3">
+                <span class="absolute inline-flex h-full w-full animate-ping-slow rounded-full bg-emerald-400 opacity-60"></span>
+                <span class="relative inline-flex h-3 w-3 rounded-full bg-emerald-500"></span>
+              </span>
+              <div>
+                <div class="flex items-center gap-2">
+                  <h3 class="font-bold text-sm transition group-hover:text-cyan-500" style="color: var(--text-main);">master-server-local</h3>
+                  <span class="rounded bg-cyan-500/10 border border-cyan-500/30 px-1.5 py-0.5 text-[10px] font-mono text-cyan-500 dark:text-cyan-400 font-medium">内置监控</span>
+                  <span class="glass-sub rounded px-1.5 py-0.5 text-[10px] font-mono" style="color: var(--text-muted);">8C / 16G</span>
+                </div>
+                <div class="mt-0.5 flex items-center gap-2 text-xs font-mono" style="color: var(--text-muted);">
+                  <span>🇭🇰 香港主节点</span>
+                  <span>·</span>
+                  <span>192.168.1.100</span>
+                  <span>·</span>
+                  <span class="text-cyan-500 dark:text-cyan-400 font-semibold">43.154.89.201</span>
+                </div>
+              </div>
+            </div>
+            <div class="flex flex-col items-end">
+              <span class="rounded-full bg-emerald-500/10 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-500 dark:text-emerald-400 border border-emerald-500/20">在线</span>
+              <span class="mt-1 font-mono text-[10px]" style="color: var(--text-faint);">RTT 1ms</span>
+            </div>
+          </div>
+
+          <div class="mt-4 space-y-3">
+            <div>
+              <div class="flex justify-between text-xs font-mono">
+                <span style="color: var(--text-muted);">CPU 使用率</span>
+                <span class="font-bold node-cpu-val" style="color: var(--text-main);">12.8%</span>
+              </div>
+              <div class="mt-1.5 flex items-center gap-2">
+                <div class="h-2 flex-1 overflow-hidden rounded-full" style="background-color: var(--track-bg);">
+                  <div class="h-full rounded-full bg-gradient-to-r from-cyan-400 to-blue-500 node-cpu-bar" style="width: 12.8%"></div>
+                </div>
+                <svg class="h-4 w-12 text-cyan-500 dark:text-cyan-400 stroke-current fill-none stroke-[1.8]" viewBox="0 0 48 16">
+                  <path d="M0,8 Q8,6 16,10 T32,9 T48,7"/>
+                </svg>
+              </div>
+            </div>
+
+            <div>
+              <div class="flex justify-between text-xs font-mono">
+                <span style="color: var(--text-muted);">内存 (4.2 / 16.0 GB)</span>
+                <span class="font-bold" style="color: var(--text-main);">26.3%</span>
+              </div>
+              <div class="mt-1.5 h-2 w-full overflow-hidden rounded-full" style="background-color: var(--track-bg);">
+                <div class="h-full rounded-full bg-gradient-to-r from-purple-400 to-indigo-500" style="width: 26.3%"></div>
+              </div>
+            </div>
+
+            <div class="space-y-1.5">
+              <div class="flex justify-between text-xs font-mono">
+                <span style="color: var(--text-muted);">磁盘挂载点 <span class="glass-sub rounded px-1 text-[10px]">1 挂载</span></span>
+                <span class="font-medium" style="color: var(--text-secondary);">31%</span>
+              </div>
+              <div class="glass-sub rounded-xl p-2.5 text-[11px] font-mono">
+                <div class="flex justify-between" style="color: var(--text-muted);">
+                  <span class="truncate font-semibold" style="color: var(--text-main);">/ (SSD 固态)</span>
+                  <span class="text-cyan-500 dark:text-cyan-400 font-bold">31% (154/500 GB)</span>
+                </div>
+                <div class="mt-1.5 h-1 w-full overflow-hidden rounded-full" style="background-color: var(--track-bg);">
+                  <div class="h-full bg-cyan-400" style="width: 31%"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="mt-4 flex items-center justify-between border-t pt-3 text-xs font-mono" style="border-color: var(--header-border); color: var(--text-muted);">
+            <div class="flex items-center gap-3">
+              <span class="flex items-center gap-1 text-emerald-500 font-semibold"><span>↑</span> <span class="node-net-up">12.4 MB/s</span></span>
+              <span class="flex items-center gap-1 text-sky-500 font-semibold"><span>↓</span> <span class="node-net-dn">38.9 MB/s</span></span>
+            </div>
+            <span>运行 108天</span>
+          </div>
+        </div>
+
+        <!-- 节点 3：抖动中 (Unstable) 跨境弱网 / 宽限期保护 -->
+        <div onclick="selectNodeAndDetail(3)" class="glass-card group relative cursor-pointer overflow-hidden rounded-2xl p-5 border-amber-500/40 hover:-translate-y-1">
+          <div class="flex items-start justify-between gap-3">
+            <div class="flex items-center gap-2.5">
+              <span class="relative flex h-3 w-3">
+                <span class="relative inline-flex h-3 w-3 rounded-full bg-amber-400 shadow-sm shadow-amber-400/50"></span>
+              </span>
+              <div>
+                <div class="flex items-center gap-2">
+                  <h3 class="font-bold text-sm transition group-hover:text-amber-500" style="color: var(--text-main);">us-silicon-relay</h3>
+                  <span class="glass-sub rounded px-1.5 py-0.5 text-[10px] font-mono" style="color: var(--text-muted);">2C / 4G</span>
+                </div>
+                <div class="mt-0.5 flex items-center gap-2 text-xs font-mono" style="color: var(--text-muted);">
+                  <span>🇺🇸 美西硅谷</span>
+                  <span>·</span>
+                  <span>172.16.0.8</span>
+                  <span>·</span>
+                  <span class="text-amber-500 font-semibold">104.244.72.15</span>
+                </div>
+              </div>
+            </div>
+            <div class="flex flex-col items-end">
+              <span class="rounded-full bg-amber-500/10 px-2.5 py-0.5 text-[11px] font-semibold text-amber-500 border border-amber-500/20">抖动重连中</span>
+              <span class="mt-1 font-mono text-[10px] text-amber-500 font-semibold">断开 26s</span>
+            </div>
+          </div>
+
+          <div class="mt-4 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-600 dark:text-amber-300 leading-relaxed">
+            <div class="flex items-center gap-1.5 font-semibold text-amber-500">
+              <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"/></svg>
+              处于 60s 离线防抖宽限期
+            </div>
+            <p class="mt-1 text-[11px] opacity-85">Agent 正在执行指数退避重连（上次延迟 182ms）。未超宽限期暂不推送群告警。</p>
+          </div>
+
+          <div class="mt-4 space-y-3 opacity-60">
+            <div>
+              <div class="flex justify-between text-xs font-mono">
+                <span style="color: var(--text-muted);">最后 CPU (断线前)</span>
+                <span class="font-bold" style="color: var(--text-main);">78.5%</span>
+              </div>
+              <div class="mt-1.5 h-2 w-full overflow-hidden rounded-full" style="background-color: var(--track-bg);">
+                <div class="h-full rounded-full bg-amber-400" style="width: 78.5%"></div>
+              </div>
+            </div>
+            <div>
+              <div class="flex justify-between text-xs font-mono">
+                <span style="color: var(--text-muted);">内存</span>
+                <span class="font-bold" style="color: var(--text-main);">82.1%</span>
+              </div>
+              <div class="mt-1.5 h-2 w-full overflow-hidden rounded-full" style="background-color: var(--track-bg);">
+                <div class="h-full rounded-full bg-amber-400" style="width: 82.1%"></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="mt-4 flex items-center justify-between border-t pt-3 text-xs font-mono" style="border-color: var(--header-border); color: var(--text-muted);">
+            <span>最后心跳: 26 秒前</span>
+            <span>运行 18天</span>
+          </div>
+        </div>
+
+        <!-- 节点 4：离线告警 (Offline) -->
+        <div onclick="selectNodeAndDetail(4)" class="glass-card group relative cursor-pointer overflow-hidden rounded-2xl p-5 border-rose-500/40 hover:-translate-y-1">
+          <div class="flex items-start justify-between gap-3">
+            <div class="flex items-center gap-2.5">
+              <span class="relative flex h-3 w-3">
+                <span class="relative inline-flex h-3 w-3 rounded-full bg-rose-500 shadow-sm shadow-rose-500/60"></span>
+              </span>
+              <div>
+                <div class="flex items-center gap-2">
+                  <h3 class="font-bold text-sm transition group-hover:text-rose-500" style="color: var(--text-main);">jp-tokyo-db-backup</h3>
+                  <span class="glass-sub rounded px-1.5 py-0.5 text-[10px] font-mono" style="color: var(--text-muted);">4C / 16G</span>
+                </div>
+                <div class="mt-0.5 flex items-center gap-2 text-xs font-mono" style="color: var(--text-muted);">
+                  <span>🇯🇵 东京机房</span>
+                  <span>·</span>
+                  <span>10.20.4.11</span>
+                  <span>·</span>
+                  <span class="text-rose-500 font-semibold">139.180.201.4</span>
+                </div>
+              </div>
+            </div>
+            <div class="flex flex-col items-end">
+              <span class="rounded-full bg-rose-500/10 px-2.5 py-0.5 text-[11px] font-semibold text-rose-500 border border-rose-500/30">已离线</span>
+              <span class="mt-1 font-mono text-[10px] text-rose-500 font-semibold">超宽限期 14m</span>
+            </div>
+          </div>
+
+          <div class="mt-4 rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-600 dark:text-rose-300 leading-relaxed">
+            <div class="flex items-center gap-1.5 font-semibold text-rose-500">
+              <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+              已触发 Webhook & Telegram 告警
+            </div>
+            <p class="mt-1 text-[11px] opacity-85">心跳断开 840s (超宽限期 60s)，已通知 SRE 运维群。</p>
+          </div>
+
+          <div class="mt-4 space-y-3 opacity-40">
+            <div>
+              <div class="flex justify-between text-xs font-mono">
+                <span style="color: var(--text-muted);">CPU (历史)</span>
+                <span class="font-bold" style="color: var(--text-main);">15.0%</span>
+              </div>
+              <div class="mt-1.5 h-2 w-full overflow-hidden rounded-full" style="background-color: var(--track-bg);">
+                <div class="h-full bg-slate-400" style="width: 15%"></div>
+              </div>
+            </div>
+            <div>
+              <div class="flex justify-between text-xs font-mono">
+                <span style="color: var(--text-muted);">内存 (历史)</span>
+                <span class="font-bold" style="color: var(--text-main);">91.4%</span>
+              </div>
+              <div class="mt-1.5 h-2 w-full overflow-hidden rounded-full" style="background-color: var(--track-bg);">
+                <div class="h-full bg-rose-500" style="width: 91.4%"></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="mt-4 flex items-center justify-between border-t pt-3 text-xs font-mono" style="border-color: var(--header-border); color: var(--text-muted);">
+            <span>最后失联: 14 分钟前</span>
+            <button onclick="event.stopPropagation(); alert('模拟网络诊断完成：ICMP Ping 丢包 100%');" class="text-cyan-500 hover:underline">网络诊断</button>
+          </div>
+        </div>
+
+        <!-- 节点 5：在线 / 高存储占用警告 -->
+        <div onclick="selectNodeAndDetail(5)" class="glass-card group relative cursor-pointer overflow-hidden rounded-2xl p-5 hover:-translate-y-1">
+          <div class="flex items-start justify-between gap-3">
+            <div class="flex items-center gap-2.5">
+              <span class="relative flex h-3 w-3">
+                <span class="absolute inline-flex h-full w-full animate-ping-slow rounded-full bg-emerald-400 opacity-60"></span>
+                <span class="relative inline-flex h-3 w-3 rounded-full bg-emerald-500"></span>
+              </span>
+              <div>
+                <div class="flex items-center gap-2">
+                  <h3 class="font-bold text-sm transition group-hover:text-cyan-500" style="color: var(--text-main);">cn-shanghai-storage</h3>
+                  <span class="glass-sub rounded px-1.5 py-0.5 text-[10px] font-mono" style="color: var(--text-muted);">16C / 32G</span>
+                </div>
+                <div class="mt-0.5 flex items-center gap-2 text-xs font-mono" style="color: var(--text-muted);">
+                  <span>🇨🇳 上海</span>
+                  <span>·</span>
+                  <span>10.100.8.2</span>
+                  <span>·</span>
+                  <span class="text-cyan-500 dark:text-cyan-400 font-semibold">114.212.18.99</span>
+                </div>
+              </div>
+            </div>
+            <div class="flex flex-col items-end">
+              <span class="rounded-full bg-emerald-500/10 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-500 dark:text-emerald-400 border border-emerald-500/20">在线</span>
+              <span class="mt-1 font-mono text-[10px]" style="color: var(--text-faint);">RTT 8ms</span>
+            </div>
+          </div>
+
+          <div class="mt-4 space-y-3">
+            <div>
+              <div class="flex justify-between text-xs font-mono">
+                <span style="color: var(--text-muted);">CPU 使用率</span>
+                <span class="font-bold node-cpu-val" style="color: var(--text-main);">21.5%</span>
+              </div>
+              <div class="mt-1.5 flex items-center gap-2">
+                <div class="h-2 flex-1 overflow-hidden rounded-full" style="background-color: var(--track-bg);">
+                  <div class="h-full rounded-full bg-gradient-to-r from-cyan-400 to-blue-500 node-cpu-bar" style="width: 21.5%"></div>
+                </div>
+                <svg class="h-4 w-12 text-cyan-500 dark:text-cyan-400 stroke-current fill-none stroke-[1.8]" viewBox="0 0 48 16">
+                  <path d="M0,10 Q8,12 16,7 T32,8 T48,6"/>
+                </svg>
+              </div>
+            </div>
+
+            <div>
+              <div class="flex justify-between text-xs font-mono">
+                <span style="color: var(--text-muted);">内存 (18.6 / 32.0 GB)</span>
+                <span class="font-bold" style="color: var(--text-main);">58.1%</span>
+              </div>
+              <div class="mt-1.5 h-2 w-full overflow-hidden rounded-full" style="background-color: var(--track-bg);">
+                <div class="h-full rounded-full bg-gradient-to-r from-purple-400 to-indigo-500" style="width: 58.1%"></div>
+              </div>
+            </div>
+
+            <div class="space-y-1.5">
+              <div class="flex justify-between text-xs font-mono">
+                <span style="color: var(--text-muted);">磁盘挂载点 <span class="glass-sub rounded px-1 text-[10px]">3 挂载</span></span>
+                <span class="text-rose-500 font-bold">最高 88.4% (预警)</span>
+              </div>
+              <div class="grid grid-cols-3 gap-1.5 text-[10px] font-mono">
+                <div class="glass-sub rounded-lg p-2">
+                  <div class="truncate" style="color: var(--text-muted);">/</div>
+                  <div class="mt-0.5 text-cyan-500 font-bold">28%</div>
+                </div>
+                <div class="glass-sub rounded-lg p-2">
+                  <div class="truncate" style="color: var(--text-muted);">/data1</div>
+                  <div class="mt-0.5 text-amber-500 font-bold">72%</div>
+                </div>
+                <div class="rounded-lg p-2 bg-rose-500/10 border border-rose-500/30">
+                  <div class="truncate text-rose-500 font-medium">/backup</div>
+                  <div class="mt-0.5 text-rose-500 font-bold">88.4%</div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="mt-4 flex items-center justify-between border-t pt-3 text-xs font-mono" style="border-color: var(--header-border); color: var(--text-muted);">
+            <div class="flex items-center gap-3">
+              <span class="flex items-center gap-1 text-emerald-500 font-semibold"><span>↑</span> <span class="node-net-up">28.4 MB/s</span></span>
+              <span class="flex items-center gap-1 text-sky-500 font-semibold"><span>↓</span> <span class="node-net-dn">12.1 MB/s</span></span>
+            </div>
+            <span>运行 86天</span>
+          </div>
+        </div>
+
+        <!-- 节点 6：常规在线集群工作节点 -->
+        <div onclick="selectNodeAndDetail(6)" class="glass-card group relative cursor-pointer overflow-hidden rounded-2xl p-5 hover:-translate-y-1">
+          <div class="flex items-start justify-between gap-3">
+            <div class="flex items-center gap-2.5">
+              <span class="relative flex h-3 w-3">
+                <span class="absolute inline-flex h-full w-full animate-ping-slow rounded-full bg-emerald-400 opacity-60"></span>
+                <span class="relative inline-flex h-3 w-3 rounded-full bg-emerald-500"></span>
+              </span>
+              <div>
+                <div class="flex items-center gap-2">
+                  <h3 class="font-bold text-sm transition group-hover:text-cyan-500" style="color: var(--text-main);">sg-k8s-worker-02</h3>
+                  <span class="glass-sub rounded px-1.5 py-0.5 text-[10px] font-mono" style="color: var(--text-muted);">8C / 32G</span>
+                </div>
+                <div class="mt-0.5 flex items-center gap-2 text-xs font-mono" style="color: var(--text-muted);">
+                  <span>🇸🇬 新加坡</span>
+                  <span>·</span>
+                  <span>10.0.2.105</span>
+                  <span>·</span>
+                  <span class="text-cyan-500 dark:text-cyan-400 font-semibold">149.28.18.90</span>
+                </div>
+              </div>
+            </div>
+            <div class="flex flex-col items-end">
+              <span class="rounded-full bg-emerald-500/10 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-500 dark:text-emerald-400 border border-emerald-500/20">在线</span>
+              <span class="mt-1 font-mono text-[10px]" style="color: var(--text-faint);">RTT 28ms</span>
+            </div>
+          </div>
+
+          <div class="mt-4 space-y-3">
+            <div>
+              <div class="flex justify-between text-xs font-mono">
+                <span style="color: var(--text-muted);">CPU 使用率</span>
+                <span class="font-bold node-cpu-val" style="color: var(--text-main);">42.8%</span>
+              </div>
+              <div class="mt-1.5 flex items-center gap-2">
+                <div class="h-2 flex-1 overflow-hidden rounded-full" style="background-color: var(--track-bg);">
+                  <div class="h-full rounded-full bg-gradient-to-r from-cyan-400 to-blue-500 node-cpu-bar" style="width: 42.8%"></div>
+                </div>
+                <svg class="h-4 w-12 text-cyan-500 dark:text-cyan-400 stroke-current fill-none stroke-[1.8]" viewBox="0 0 48 16">
+                  <path d="M0,9 Q8,5 16,11 T32,7 T48,8"/>
+                </svg>
+              </div>
+            </div>
+
+            <div>
+              <div class="flex justify-between text-xs font-mono">
+                <span style="color: var(--text-muted);">内存 (14.2 / 32.0 GB)</span>
+                <span class="font-bold" style="color: var(--text-main);">44.3%</span>
+              </div>
+              <div class="mt-1.5 h-2 w-full overflow-hidden rounded-full" style="background-color: var(--track-bg);">
+                <div class="h-full rounded-full bg-gradient-to-r from-purple-400 to-indigo-500" style="width: 44.3%"></div>
+              </div>
+            </div>
+
+            <div class="space-y-1.5">
+              <div class="flex justify-between text-xs font-mono">
+                <span style="color: var(--text-muted);">磁盘挂载点 <span class="glass-sub rounded px-1 text-[10px]">1 挂载</span></span>
+                <span class="font-medium" style="color: var(--text-secondary);">54%</span>
+              </div>
+              <div class="glass-sub rounded-xl p-2.5 text-[11px] font-mono">
+                <div class="flex justify-between" style="color: var(--text-muted);">
+                  <span class="truncate font-semibold" style="color: var(--text-main);">/ (系统与容器)</span>
+                  <span class="text-cyan-500 dark:text-cyan-400 font-bold">54%</span>
+                </div>
+                <div class="mt-1.5 h-1 w-full overflow-hidden rounded-full" style="background-color: var(--track-bg);">
+                  <div class="h-full bg-cyan-400" style="width: 54%"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="mt-4 flex items-center justify-between border-t pt-3 text-xs font-mono" style="border-color: var(--header-border); color: var(--text-muted);">
+            <div class="flex items-center gap-3">
+              <span class="flex items-center gap-1 text-emerald-500 font-semibold"><span>↑</span> <span class="node-net-up">6.4 MB/s</span></span>
+              <span class="flex items-center gap-1 text-sky-500 font-semibold"><span>↓</span> <span class="node-net-dn">18.2 MB/s</span></span>
+            </div>
+            <span>运行 29天</span>
+          </div>
+        </div>
+
+      </div>
+
+      <!-- ============================================== -->
+      <!-- 表格模式视图 (Table Mode - 毛玻璃卡片包裹) -->
+      <!-- ============================================== -->
+      <div id="nodes-table" class="hidden glass-card overflow-hidden rounded-2xl shadow-xl">
+        <div class="overflow-x-auto">
+          <table class="w-full text-left text-xs">
+            <thead class="border-b font-mono" style="border-color: var(--header-border); background-color: var(--sub-glass-bg); color: var(--text-muted);">
+              <tr>
+                <th class="px-5 py-3.5 font-semibold">状态</th>
+                <th class="px-5 py-3.5 font-semibold">节点名称与地域</th>
+                <th class="px-5 py-3.5 font-semibold">规格 (CPU/内存)</th>
+                <th class="px-5 py-3.5 font-semibold">内网 / 公网 IP</th>
+                <th class="px-5 py-3.5 font-semibold">CPU 使用率</th>
+                <th class="px-5 py-3.5 font-semibold">内存使用率</th>
+                <th class="px-5 py-3.5 font-semibold">磁盘最高盘</th>
+                <th class="px-5 py-3.5 font-semibold">实时网速</th>
+                <th class="px-5 py-3.5 font-semibold">操作</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y font-mono" style="border-color: var(--header-border);">
+              <tr onclick="selectNodeAndDetail(1)" class="cursor-pointer hover:bg-cyan-500/5 transition">
+                <td class="px-5 py-4"><span class="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/10 px-2 py-0.5 text-[11px] text-emerald-500 font-semibold"><span class="h-1.5 w-1.5 rounded-full bg-emerald-500"></span>在线</span></td>
+                <td class="px-5 py-4"><div class="font-bold" style="color: var(--text-main);">sg-prod-api-01</div><div class="text-[11px]" style="color: var(--text-muted);">🇸🇬 新加坡 · 默认</div></td>
+                <td class="px-5 py-4" style="color: var(--text-secondary);">4C / 8G</td>
+                <td class="px-5 py-4" style="color: var(--text-muted);">10.0.1.24<br><span class="text-cyan-500 font-semibold">149.28.12.8</span></td>
+                <td class="px-5 py-4"><span class="font-bold" style="color: var(--text-main);">34.2%</span></td>
+                <td class="px-5 py-4"><span class="font-bold" style="color: var(--text-main);">48.7%</span></td>
+                <td class="px-5 py-4"><span style="color: var(--text-secondary);">/data</span> <span class="text-amber-500 font-bold">62%</span></td>
+                <td class="px-5 py-4 text-[11px]"><span class="text-emerald-500 font-semibold">↑ 1.8 MB/s</span><br><span class="text-sky-500 font-semibold">↓ 4.2 MB/s</span></td>
+                <td class="px-5 py-4"><button class="text-cyan-500 font-semibold hover:underline">详情 →</button></td>
+              </tr>
+              <tr onclick="selectNodeAndDetail(3)" class="cursor-pointer hover:bg-amber-500/5 transition">
+                <td class="px-5 py-4"><span class="inline-flex items-center gap-1.5 rounded-full bg-amber-500/10 px-2 py-0.5 text-[11px] text-amber-500 font-semibold"><span class="h-1.5 w-1.5 rounded-full bg-amber-500"></span>抖动中</span></td>
+                <td class="px-5 py-4"><div class="font-bold" style="color: var(--text-main);">us-silicon-relay</div><div class="text-[11px]" style="color: var(--text-muted);">🇺🇸 硅谷 · 跨境中继</div></td>
+                <td class="px-5 py-4" style="color: var(--text-secondary);">2C / 4G</td>
+                <td class="px-5 py-4" style="color: var(--text-muted);">172.16.0.8<br><span class="text-amber-500 font-semibold">104.244.72.15</span></td>
+                <td class="px-5 py-4"><span class="text-amber-500 font-bold">78.5%</span></td>
+                <td class="px-5 py-4"><span class="text-amber-500 font-bold">82.1%</span></td>
+                <td class="px-5 py-4"><span style="color: var(--text-secondary);">/</span> <span class="text-cyan-500 font-bold">48%</span></td>
+                <td class="px-5 py-4 text-[11px]" style="color: var(--text-faint);">重连中...</td>
+                <td class="px-5 py-4"><button class="text-cyan-500 font-semibold hover:underline">详情 →</button></td>
+              </tr>
+              <tr onclick="selectNodeAndDetail(4)" class="cursor-pointer hover:bg-rose-500/5 transition">
+                <td class="px-5 py-4"><span class="inline-flex items-center gap-1.5 rounded-full bg-rose-500/10 px-2 py-0.5 text-[11px] text-rose-500 font-semibold"><span class="h-1.5 w-1.5 rounded-full bg-rose-500"></span>离线</span></td>
+                <td class="px-5 py-4"><div class="font-bold" style="color: var(--text-main);">jp-tokyo-db-backup</div><div class="text-[11px]" style="color: var(--text-muted);">🇯🇵 东京 · 备份库</div></td>
+                <td class="px-5 py-4" style="color: var(--text-secondary);">4C / 16G</td>
+                <td class="px-5 py-4" style="color: var(--text-muted);">10.20.4.11<br><span class="text-rose-500 font-semibold">139.180.201.4</span></td>
+                <td class="px-5 py-4" style="color: var(--text-faint);">—</td>
+                <td class="px-5 py-4" style="color: var(--text-faint);">—</td>
+                <td class="px-5 py-4" style="color: var(--text-faint);">—</td>
+                <td class="px-5 py-4 text-[11px]" style="color: var(--text-faint);">断开</td>
+                <td class="px-5 py-4"><button class="text-cyan-500 font-semibold hover:underline">详情 →</button></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ========================================== -->
+    <!-- 视图 2：节点深度详情页 (DETAIL) -->
+    <!-- ========================================== -->
+    <section id="view-detail" class="hidden space-y-6">
+      
+      <!-- 详情页头部栏 -->
+      <div class="glass-card flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between rounded-2xl p-5">
+        <div class="flex items-center gap-4">
+          <button onclick="switchTab('overview')" class="glass-sub flex h-9 w-9 items-center justify-center rounded-xl transition hover:scale-105 active:scale-95" style="color: var(--text-main);">
+            <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 19l-7-7m0 0l7-7m-7 7h18"/></svg>
+          </button>
+          <div>
+            <div class="flex items-center gap-3">
+              <h2 class="text-xl font-bold" style="color: var(--text-main);" id="detail-node-name">sg-prod-api-01</h2>
+              <span class="rounded-full bg-emerald-500/10 px-2.5 py-0.5 text-xs font-semibold text-emerald-500 border border-emerald-500/20">在线运行中</span>
+              <span class="glass-sub rounded px-2 py-0.5 text-xs font-mono" style="color: var(--text-muted);">Ubuntu 24.04 LTS (x86_64)</span>
+            </div>
+            <div class="mt-1 flex flex-wrap items-center gap-3 text-xs font-mono" style="color: var(--text-muted);">
+              <span>内网: 10.0.1.24</span>
+              <span>·</span>
+              <span>公网: 149.28.12.8</span>
+              <span>·</span>
+              <span>内核: Linux 6.8.0-49-generic</span>
+              <span>·</span>
+              <span>CPU: AMD EPYC 7763 64-Core (4 vCPU)</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- 历史时间跨度与数据源标识 -->
+        <div class="flex items-center gap-3">
+          <div class="glass-sub flex rounded-xl p-1 text-xs font-mono">
+            <button onclick="setTimeRange('1h')" class="range-btn rounded-lg px-2.5 py-1 text-slate-400 hover:text-cyan-500">1h</button>
+            <button onclick="setTimeRange('6h')" class="range-btn rounded-lg px-2.5 py-1 text-slate-400 hover:text-cyan-500">6h</button>
+            <button onclick="setTimeRange('24h')" class="range-btn active rounded-lg bg-cyan-500 px-2.5 py-1 font-semibold text-white shadow">24h</button>
+            <button onclick="setTimeRange('7d')" class="range-btn rounded-lg px-2.5 py-1 text-slate-400 hover:text-cyan-500">7d</button>
+            <button onclick="setTimeRange('30d')" class="range-btn rounded-lg px-2.5 py-1 text-slate-400 hover:text-cyan-500">30d</button>
+            <button onclick="setTimeRange('90d')" class="range-btn rounded-lg px-2.5 py-1 text-slate-400 hover:text-cyan-500">90d</button>
+          </div>
+          <span class="glass-sub rounded-xl px-2.5 py-1.5 text-[11px] font-mono text-cyan-500 font-semibold">
+            来源: 30s 原始表
+          </span>
+        </div>
+      </div>
+
+      <!-- 硬件指标概览卡片 -->
+      <div class="grid grid-cols-2 gap-4 lg:grid-cols-4">
+        <div class="glass-card rounded-2xl p-4">
+          <div class="text-xs" style="color: var(--text-muted);">实时 CPU 占用</div>
+          <div class="mt-1 flex items-baseline gap-2 font-mono">
+            <span class="text-2xl font-bold" style="color: var(--text-main);">34.2%</span>
+            <span class="text-xs" style="color: var(--text-faint);">Load: 1.48, 1.22</span>
+          </div>
+        </div>
+        <div class="glass-card rounded-2xl p-4">
+          <div class="text-xs" style="color: var(--text-muted);">实时内存占用</div>
+          <div class="mt-1 flex items-baseline gap-2 font-mono">
+            <span class="text-2xl font-bold" style="color: var(--text-main);">48.7%</span>
+            <span class="text-xs" style="color: var(--text-faint);">3.90 / 8.00 GB</span>
+          </div>
+        </div>
+        <div class="glass-card rounded-2xl p-4">
+          <div class="text-xs" style="color: var(--text-muted);">实时网络速率</div>
+          <div class="mt-1 flex items-baseline gap-3 font-mono">
+            <span class="text-sm font-bold text-emerald-500">↑ 1.8 MB/s</span>
+            <span class="text-sm font-bold text-sky-500">↓ 4.2 MB/s</span>
+          </div>
+        </div>
+        <div class="glass-card rounded-2xl p-4">
+          <div class="text-xs" style="color: var(--text-muted);">累计网络流量</div>
+          <div class="mt-1 flex items-baseline gap-3 font-mono">
+            <span class="text-sm" style="color: var(--text-secondary);">Tx: 142.8 GB</span>
+            <span class="text-sm" style="color: var(--text-secondary);">Rx: 398.2 GB</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- 磁盘多挂载点明细 -->
+      <div class="glass-card rounded-2xl p-5 space-y-3">
+        <div class="flex items-center justify-between text-xs font-mono">
+          <div class="flex items-center gap-2">
+            <h4 class="font-bold text-sm" style="color: var(--text-main);">多磁盘独立挂载点明细</h4>
+            <span class="glass-sub rounded px-2 py-0.5" style="color: var(--text-muted);">共 2 块物理分区 (已过滤虚拟系统)</span>
+          </div>
+          <span style="color: var(--text-muted);">采集周期: 2s 动态探测</span>
+        </div>
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div class="glass-sub rounded-xl p-4 space-y-2">
+            <div class="flex items-center justify-between font-mono">
+              <div>
+                <span class="font-bold text-sm" style="color: var(--text-main);">/ (Root 根分区)</span>
+                <span class="text-xs ml-2" style="color: var(--text-muted);">/dev/vda1 · ext4</span>
+              </div>
+              <span class="text-cyan-500 font-bold text-sm">42.0%</span>
+            </div>
+            <div class="h-2 w-full overflow-hidden rounded-full" style="background-color: var(--track-bg);">
+              <div class="h-full bg-gradient-to-r from-cyan-400 to-blue-500 rounded-full" style="width: 42%"></div>
+            </div>
+            <div class="flex justify-between text-xs font-mono" style="color: var(--text-muted);">
+              <span>已用 33.6 GB</span>
+              <span>总量 80.0 GB</span>
+            </div>
+          </div>
+
+          <div class="glass-sub rounded-xl p-4 space-y-2">
+            <div class="flex items-center justify-between font-mono">
+              <div>
+                <span class="font-bold text-sm" style="color: var(--text-main);">/data (数据仓储挂载)</span>
+                <span class="text-xs ml-2" style="color: var(--text-muted);">/dev/vdb1 · xfs</span>
+              </div>
+              <span class="text-amber-500 font-bold text-sm">62.0%</span>
+            </div>
+            <div class="h-2 w-full overflow-hidden rounded-full" style="background-color: var(--track-bg);">
+              <div class="h-full bg-gradient-to-r from-amber-400 to-orange-500 rounded-full" style="width: 62%"></div>
+            </div>
+            <div class="flex justify-between text-xs font-mono" style="color: var(--text-muted);">
+              <span>已用 155.0 GB</span>
+              <span>总量 250.0 GB</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 历史大趋势图 (4 网格) -->
+      <div class="grid grid-cols-1 gap-6 lg:grid-cols-2">
+        <div class="glass-card rounded-2xl p-5">
+          <div class="flex items-center justify-between mb-4">
+            <h4 class="font-bold text-sm" style="color: var(--text-main);">CPU 与 内存综合趋势 (%)</h4>
+            <div class="flex items-center gap-3 text-xs font-mono font-medium">
+              <span class="flex items-center gap-1 text-cyan-500">● CPU</span>
+              <span class="flex items-center gap-1 text-purple-500">● 内存</span>
+            </div>
+          </div>
+          <div class="h-64 w-full">
+            <canvas id="chart-cpu-mem"></canvas>
+          </div>
+        </div>
+
+        <div class="glass-card rounded-2xl p-5">
+          <div class="flex items-center justify-between mb-4">
+            <h4 class="font-bold text-sm" style="color: var(--text-main);">网络实时吞吐走势 (MB/s)</h4>
+            <div class="flex items-center gap-3 text-xs font-mono font-medium">
+              <span class="flex items-center gap-1 text-emerald-500">● 发送 (Tx)</span>
+              <span class="flex items-center gap-1 text-sky-500">● 接收 (Rx)</span>
+            </div>
+          </div>
+          <div class="h-64 w-full">
+            <canvas id="chart-net"></canvas>
+          </div>
+        </div>
+
+        <div class="glass-card rounded-2xl p-5">
+          <div class="flex items-center justify-between mb-4">
+            <h4 class="font-bold text-sm" style="color: var(--text-main);">磁盘最高挂载点占用率 (%)</h4>
+            <span class="text-xs font-mono text-amber-500 font-semibold">阈值防抖线: 85%</span>
+          </div>
+          <div class="h-64 w-full">
+            <canvas id="chart-disk"></canvas>
+          </div>
+        </div>
+
+        <div class="glass-card rounded-2xl p-5">
+          <div class="flex items-center justify-between mb-4">
+            <h4 class="font-bold text-sm" style="color: var(--text-main);">系统平均负载趋势 (Load 1)</h4>
+            <span class="text-xs font-mono" style="color: var(--text-muted);">基准核心: 4 Cores</span>
+          </div>
+          <div class="h-64 w-full">
+            <canvas id="chart-load"></canvas>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ========================================== -->
+    <!-- 视图 3：告警中心 (ALERTS) — 事件 / 规则 / 通知通道 -->
+    <!-- ========================================== -->
+    <section id="view-alerts" class="hidden space-y-5">
+
+      <!-- 页头：标题与主操作 -->
+      <div class="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+        <div>
+          <h2 class="text-xl font-bold tracking-tight" style="color: var(--text-main);">告警中心</h2>
+          <p class="mt-1 text-xs" style="color: var(--text-muted);">统一管理告警事件流水、触发规则与防抖阈值、以及消息通知通道。</p>
+        </div>
+        <div class="flex items-center gap-2.5">
+          <button onclick="markAllAlertsRead()" class="glass-sub flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-medium transition hover:scale-105" style="color: var(--text-secondary);">
+            <svg class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/></svg>
+            全部标为已处理
+          </button>
+          <button onclick="openAddRuleModal()" class="flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 px-3.5 py-2 text-xs font-semibold text-white shadow-lg shadow-cyan-500/20 transition hover:brightness-110 active:scale-95">
+            <svg class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
+            新增规则
+          </button>
+        </div>
+      </div>
+
+      <!-- 4 项轻量摘要指标 -->
+      <div class="grid grid-cols-2 gap-3.5 lg:grid-cols-4">
+        <div class="glass-card rounded-2xl p-4 flex items-center justify-between">
+          <div>
+            <p class="text-[11px] font-medium" style="color: var(--text-muted);">当前活跃告警</p>
+            <p class="mt-1 font-mono text-2xl font-bold text-rose-500" id="kpi-alert-firing">1</p>
+          </div>
+          <div class="flex h-10 w-10 items-center justify-center rounded-xl bg-rose-500/10 text-rose-500 border border-rose-500/20">
+            <svg class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"/></svg>
+          </div>
+        </div>
+        <div class="glass-card rounded-2xl p-4 flex items-center justify-between">
+          <div>
+            <p class="text-[11px] font-medium" style="color: var(--text-muted);">待关注预警</p>
+            <p class="mt-1 font-mono text-2xl font-bold text-amber-500" id="kpi-alert-warning">1</p>
+          </div>
+          <div class="flex h-10 w-10 items-center justify-center rounded-xl bg-amber-500/10 text-amber-500 border border-amber-500/20">
+            <svg class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+          </div>
+        </div>
+        <div class="glass-card rounded-2xl p-4 flex items-center justify-between">
+          <div>
+            <p class="text-[11px] font-medium" style="color: var(--text-muted);">启用规则数</p>
+            <p class="mt-1 font-mono text-2xl font-bold text-cyan-500" id="kpi-alert-rules">4 <span class="text-xs font-normal" style="color: var(--text-faint);">/ 4</span></p>
+          </div>
+          <div class="flex h-10 w-10 items-center justify-center rounded-xl bg-cyan-500/10 text-cyan-500 border border-cyan-500/20">
+            <svg class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"/></svg>
+          </div>
+        </div>
+        <div class="glass-card rounded-2xl p-4 flex items-center justify-between">
+          <div>
+            <p class="text-[11px] font-medium" style="color: var(--text-muted);">已连接通道</p>
+            <p class="mt-1 font-mono text-2xl font-bold text-emerald-500">2 <span class="text-xs font-normal" style="color: var(--text-faint);">可用</span></p>
+          </div>
+          <div class="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-500/10 text-emerald-500 border border-emerald-500/20">
+            <svg class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 10h.01M12 10h.01M16 10h.01M9 16H5a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v8a2 2 0 01-2 2h-5l-5 5v-5z"/></svg>
+          </div>
+        </div>
+      </div>
+
+      <!-- 告警中心子导航 Tabs（一次只专注一个维度） -->
+      <div class="flex items-center justify-between border-b pb-px" style="border-color: var(--header-border);">
+        <div class="flex items-center gap-1 sm:gap-2">
+          <button onclick="switchAlertTab('events')" id="alert-tab-events" class="alert-subtab relative px-4 py-2.5 text-xs font-semibold text-cyan-500 border-b-2 border-cyan-500 transition flex items-center gap-2">
+            事件流水
+            <span class="rounded-full bg-rose-500/15 px-1.5 py-0.5 font-mono text-[10px] text-rose-500" id="alert-tab-badge">2</span>
+          </button>
+          <button onclick="switchAlertTab('rules')" id="alert-tab-rules" class="alert-subtab relative px-4 py-2.5 text-xs font-medium border-b-2 border-transparent transition flex items-center gap-2" style="color: var(--text-muted);">
+            告警规则
+            <span class="glass-sub rounded-full px-1.5 py-0.5 font-mono text-[10px]" style="color: var(--text-muted);">4</span>
+          </button>
+          <button onclick="switchAlertTab('channels')" id="alert-tab-channels" class="alert-subtab relative px-4 py-2.5 text-xs font-medium border-b-2 border-transparent transition flex items-center gap-2" style="color: var(--text-muted);">
+            通知通道
+            <span class="h-1.5 w-1.5 rounded-full bg-emerald-500"></span>
+          </button>
+        </div>
+        <span class="hidden sm:inline text-[11px] font-mono pb-2" style="color: var(--text-faint);">日志保留策略可在「系统设置」调整</span>
+      </div>
+
+      <!-- 子面板 A：事件流水 -->
+      <div id="alert-panel-events" class="space-y-4">
+        <!-- 筛选与搜索栏 -->
+        <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div class="flex flex-wrap items-center gap-1.5">
+            <button onclick="filterAlertEvents('all', this)" class="alert-filter-btn rounded-lg border border-cyan-500/30 bg-cyan-500/10 px-3 py-1.5 text-xs font-semibold text-cyan-500 transition">全部 (3)</button>
+            <button onclick="filterAlertEvents('critical', this)" class="alert-filter-btn glass-sub rounded-lg px-3 py-1.5 text-xs font-medium transition" style="color: var(--text-muted);">严重告警 (1)</button>
+            <button onclick="filterAlertEvents('warning', this)" class="alert-filter-btn glass-sub rounded-lg px-3 py-1.5 text-xs font-medium transition" style="color: var(--text-muted);">容量预警 (1)</button>
+            <button onclick="filterAlertEvents('resolved', this)" class="alert-filter-btn glass-sub rounded-lg px-3 py-1.5 text-xs font-medium transition" style="color: var(--text-muted);">已恢复 (1)</button>
+          </div>
+          <div class="relative w-full sm:w-64">
+            <svg class="absolute left-3 top-2.5 h-3.5 w-3.5" style="color: var(--text-faint);" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
+            <input type="text" oninput="searchAlertEvents(this.value)" placeholder="搜索节点名称或规则..." class="glass-sub w-full rounded-xl py-2 pl-9 pr-3 text-xs outline-none focus:border-cyan-500" style="color: var(--text-main);">
+          </div>
+        </div>
+
+        <!-- 事件列表卡片 -->
+        <div class="glass-card rounded-2xl overflow-hidden divide-y" id="alert-events-list" style="border-color: var(--header-border);">
+          <!-- 事件 1: 严重 -->
+          <div class="alert-event-item p-4 sm:p-5 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between hover:bg-slate-500/5 transition" data-level="critical" data-search="jp-tokyo-db-backup 节点离线">
+            <div class="flex items-start gap-3.5">
+              <div class="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-rose-500/15 text-rose-500 border border-rose-500/20">
+                <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"/></svg>
+              </div>
+              <div class="space-y-1">
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class="rounded bg-rose-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-rose-500">严重</span>
+                  <span class="text-sm font-bold" style="color: var(--text-main);">节点心跳断开 (离线)</span>
+                  <span class="font-mono text-xs px-1.5 py-0.5 rounded glass-sub" style="color: var(--text-secondary);">jp-tokyo-db-backup</span>
+                </div>
+                <p class="text-xs leading-relaxed" style="color: var(--text-muted);">已连续 840 秒未收到心跳（超过宽限期 <span class="font-mono grace-mirror">60s</span>），已投递至 <b>Webhook</b> 与 <b>Telegram</b>。</p>
+                <div class="flex items-center gap-3 text-[11px] font-mono" style="color: var(--text-faint);">
+                  <span>触发时间: 14 分钟前</span>
+                  <span>·</span>
+                  <span>投递状态: 成功</span>
+                </div>
+              </div>
+            </div>
+            <div class="flex items-center gap-2 pl-12 sm:pl-0 shrink-0">
+              <button onclick="selectNodeAndDetail('jp-tokyo-db-backup')" class="glass-sub rounded-lg px-3 py-1.5 text-xs font-medium transition hover:text-cyan-500" style="color: var(--text-secondary);">查看节点</button>
+              <button onclick="ackAlertEvent(this)" class="rounded-lg bg-rose-500/10 border border-rose-500/20 px-3 py-1.5 text-xs font-semibold text-rose-500 transition hover:bg-rose-500/20">确认处理</button>
+            </div>
+          </div>
+
+          <!-- 事件 2: 预警 -->
+          <div class="alert-event-item p-4 sm:p-5 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between hover:bg-slate-500/5 transition" data-level="warning" data-search="cn-shanghai-storage 磁盘容量预警">
+            <div class="flex items-start gap-3.5">
+              <div class="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-amber-500/15 text-amber-500 border border-amber-500/20">
+                <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+              </div>
+              <div class="space-y-1">
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-500">预警</span>
+                  <span class="text-sm font-bold" style="color: var(--text-main);">物理磁盘容量预警</span>
+                  <span class="font-mono text-xs px-1.5 py-0.5 rounded glass-sub" style="color: var(--text-secondary);">cn-shanghai-storage</span>
+                </div>
+                <p class="text-xs leading-relaxed" style="color: var(--text-muted);">挂载点 <code class="font-mono px-1 rounded glass-sub">/backup</code> 当前使用率 <span class="font-mono text-amber-500 font-semibold">88.4%</span>（阈值 85.0%）。</p>
+                <div class="flex items-center gap-3 text-[11px] font-mono" style="color: var(--text-faint);">
+                  <span>触发时间: 昨天 18:24</span>
+                  <span>·</span>
+                  <span>投递状态: 成功</span>
+                </div>
+              </div>
+            </div>
+            <div class="flex items-center gap-2 pl-12 sm:pl-0 shrink-0">
+              <button onclick="selectNodeAndDetail('cn-shanghai-storage')" class="glass-sub rounded-lg px-3 py-1.5 text-xs font-medium transition hover:text-cyan-500" style="color: var(--text-secondary);">查看节点</button>
+              <button onclick="ackAlertEvent(this)" class="rounded-lg bg-amber-500/10 border border-amber-500/20 px-3 py-1.5 text-xs font-semibold text-amber-500 transition hover:bg-amber-500/20">确认处理</button>
+            </div>
+          </div>
+
+          <!-- 事件 3: 已恢复 -->
+          <div class="alert-event-item p-4 sm:p-5 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between opacity-80 hover:opacity-100 hover:bg-slate-500/5 transition" data-level="resolved" data-search="sg-prod-api-01 cpu 持续过高 恢复">
+            <div class="flex items-start gap-3.5">
+              <div class="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-500 border border-emerald-500/20">
+                <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/></svg>
+              </div>
+              <div class="space-y-1">
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-500">已恢复</span>
+                  <span class="text-sm font-bold" style="color: var(--text-main);">CPU 持续过高</span>
+                  <span class="font-mono text-xs px-1.5 py-0.5 rounded glass-sub" style="color: var(--text-secondary);">sg-prod-api-01</span>
+                </div>
+                <p class="text-xs leading-relaxed" style="color: var(--text-muted);">已恢复正常：当前 CPU <span class="font-mono text-emerald-500 font-semibold">32.4%</span>（低于阈值 85.0%），已发送恢复通知。</p>
+                <div class="flex items-center gap-3 text-[11px] font-mono" style="color: var(--text-faint);">
+                  <span>恢复时间: 2 小时前</span>
+                  <span>·</span>
+                  <span>持续时长: 11 分钟</span>
+                </div>
+              </div>
+            </div>
+            <div class="flex items-center gap-2 pl-12 sm:pl-0 shrink-0">
+              <button onclick="selectNodeAndDetail('sg-prod-api-01')" class="glass-sub rounded-lg px-3 py-1.5 text-xs font-medium transition hover:text-cyan-500" style="color: var(--text-secondary);">查看节点</button>
+            </div>
+          </div>
+
+          <div id="alert-events-empty" class="hidden py-12 text-center text-xs" style="color: var(--text-faint);">
+            没有找到匹配的告警事件
+          </div>
+        </div>
+      </div>
+
+      <!-- 子面板 B：告警规则（原散落在系统设置里的离线宽限期归位至此） -->
+      <div id="alert-panel-rules" class="hidden space-y-4">
+        <!-- 内置离线规则 + 宽限期防抖滑块 -->
+        <div class="glass-card rounded-2xl p-5 sm:p-6 space-y-4">
+          <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between border-b pb-4" style="border-color: var(--header-border);">
+            <div class="space-y-1">
+              <div class="flex items-center gap-2">
+                <h3 class="text-sm font-bold" style="color: var(--text-main);">节点心跳断开 (离线告警)</h3>
+                <span class="rounded bg-rose-500/10 px-1.5 py-0.5 text-[10px] font-mono text-rose-500 border border-rose-500/20 font-semibold">系统内置</span>
+                <span class="rounded bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-500">全局已启用</span>
+              </div>
+              <p class="text-xs" style="color: var(--text-muted);">超过宽限期未收到节点心跳即触发离线通知，恢复后自动推送上线恢复。</p>
+            </div>
+            <div class="font-mono text-right shrink-0">
+              <span class="text-[11px] block" style="color: var(--text-faint);">当前宽限期</span>
+              <span class="text-base font-bold text-cyan-500" id="val-grace-sec">60 秒</span>
+            </div>
+          </div>
+          <div class="space-y-2">
+            <input type="range" min="15" max="300" step="15" value="60" oninput="updateGraceSec(this.value)" class="w-full h-1.5 rounded-lg appearance-none cursor-pointer accent-cyan-500" style="background-color: var(--track-bg);">
+            <div class="flex justify-between text-[10px] font-mono" style="color: var(--text-faint);">
+              <span>15s (极速响应)</span>
+              <span>60s (推荐 · 防止跨境短时抖动误报)</span>
+              <span>300s (极度宽容)</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- 资源阈值规则列表 -->
+        <div class="glass-card rounded-2xl overflow-hidden">
+          <div class="flex items-center justify-between border-b px-5 py-3.5" style="border-color: var(--header-border);">
+            <span class="text-xs font-semibold" style="color: var(--text-secondary);">资源指标与连续防抖规则</span>
+            <span class="text-[11px] font-mono" style="color: var(--text-faint);">连续 N 次采样超标后触发，避免偶发尖峰误报</span>
+          </div>
+          <div class="divide-y" id="alert-rules-list" style="border-color: var(--header-border);">
+            <div class="px-5 py-4 flex items-center justify-between gap-4 hover:bg-slate-500/5 transition">
+              <div class="space-y-1">
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class="text-sm font-bold" style="color: var(--text-main);">CPU 持续过高</span>
+                  <span class="rounded bg-rose-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-rose-500">严重</span>
+                  <span class="glass-sub rounded px-2 py-0.5 text-[11px] font-mono text-cyan-500">CPU ≥ 85%</span>
+                </div>
+                <p class="text-xs" style="color: var(--text-muted);">连续 3 次采样（约 6 秒）达到阈值触发通知，低于 80% 自动恢复。</p>
+              </div>
+              <div class="flex items-center gap-3 shrink-0">
+                <button onclick="showToast('已打开 CPU 规则编辑（原型演示）')" class="glass-sub rounded-lg px-2.5 py-1 text-[11px] font-medium hover:text-cyan-500 transition" style="color: var(--text-secondary);">编辑</button>
+                <label class="relative inline-flex cursor-pointer items-center">
+                  <input type="checkbox" checked onchange="updateActiveRuleCount()" class="rule-toggle peer sr-only">
+                  <div class="peer h-6 w-11 rounded-full bg-slate-300 dark:bg-slate-800 after:absolute after:left-[2px] after:top-[2px] after:h-5 after:w-5 after:rounded-full after:bg-white after:transition-all peer-checked:bg-cyan-500 peer-checked:after:translate-x-full"></div>
+                </label>
+              </div>
+            </div>
+
+            <div class="px-5 py-4 flex items-center justify-between gap-4 hover:bg-slate-500/5 transition">
+              <div class="space-y-1">
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class="text-sm font-bold" style="color: var(--text-main);">内存耗尽告警</span>
+                  <span class="rounded bg-rose-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-rose-500">严重</span>
+                  <span class="glass-sub rounded px-2 py-0.5 text-[11px] font-mono text-cyan-500">RAM ≥ 90%</span>
+                </div>
+                <p class="text-xs" style="color: var(--text-muted);">连续 3 次采样（约 6 秒）达到阈值触发通知。</p>
+              </div>
+              <div class="flex items-center gap-3 shrink-0">
+                <button onclick="showToast('已打开内存规则编辑（原型演示）')" class="glass-sub rounded-lg px-2.5 py-1 text-[11px] font-medium hover:text-cyan-500 transition" style="color: var(--text-secondary);">编辑</button>
+                <label class="relative inline-flex cursor-pointer items-center">
+                  <input type="checkbox" checked onchange="updateActiveRuleCount()" class="rule-toggle peer sr-only">
+                  <div class="peer h-6 w-11 rounded-full bg-slate-300 dark:bg-slate-800 after:absolute after:left-[2px] after:top-[2px] after:h-5 after:w-5 after:rounded-full after:bg-white after:transition-all peer-checked:bg-cyan-500 peer-checked:after:translate-x-full"></div>
+                </label>
+              </div>
+            </div>
+
+            <div class="px-5 py-4 flex items-center justify-between gap-4 hover:bg-slate-500/5 transition">
+              <div class="space-y-1">
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class="text-sm font-bold" style="color: var(--text-main);">物理磁盘预警</span>
+                  <span class="rounded bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-amber-500">预警</span>
+                  <span class="glass-sub rounded px-2 py-0.5 text-[11px] font-mono text-cyan-500">任一挂载盘 ≥ 85%</span>
+                </div>
+                <p class="text-xs" style="color: var(--text-muted);">遍历所有物理挂载盘，单次检测超标即触发预警。</p>
+              </div>
+              <div class="flex items-center gap-3 shrink-0">
+                <button onclick="showToast('已打开磁盘规则编辑（原型演示）')" class="glass-sub rounded-lg px-2.5 py-1 text-[11px] font-medium hover:text-cyan-500 transition" style="color: var(--text-secondary);">编辑</button>
+                <label class="relative inline-flex cursor-pointer items-center">
+                  <input type="checkbox" checked onchange="updateActiveRuleCount()" class="rule-toggle peer sr-only">
+                  <div class="peer h-6 w-11 rounded-full bg-slate-300 dark:bg-slate-800 after:absolute after:left-[2px] after:top-[2px] after:h-5 after:w-5 after:rounded-full after:bg-white after:transition-all peer-checked:bg-cyan-500 peer-checked:after:translate-x-full"></div>
+                </label>
+              </div>
+            </div>
+          </div>
+          <div class="flex justify-end border-t px-5 py-3.5" style="border-color: var(--header-border);">
+            <button onclick="showToast('告警规则与宽限期已保存！')" class="rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 px-5 py-2 text-xs font-semibold text-white shadow-lg shadow-cyan-500/20 hover:brightness-110 transition">保存规则设置</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 子面板 C：通知通道（从原系统设置归位至此，形成 规则 → 事件 → 通知 闭环） -->
+      <div id="alert-panel-channels" class="hidden grid grid-cols-1 gap-5 lg:grid-cols-2">
+        <!-- 通道 1: 通用 Webhook -->
+        <div class="glass-card rounded-2xl p-6 flex flex-col justify-between gap-5">
+          <div class="space-y-4">
+            <div class="flex items-start justify-between">
+              <div class="flex items-center gap-3">
+                <div class="flex h-10 w-10 items-center justify-center rounded-xl bg-sky-500/10 text-sky-500 border border-sky-500/20">
+                  <svg class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1"/></svg>
+                </div>
+                <div>
+                  <h4 class="text-sm font-bold" style="color: var(--text-main);">通用 Webhook</h4>
+                  <p class="text-[11px]" style="color: var(--text-muted);">飞书 / 钉钉 / 企业微信 / Slack</p>
+                </div>
+              </div>
+              <label class="relative inline-flex cursor-pointer items-center">
+                <input type="checkbox" checked class="peer sr-only">
+                <div class="peer h-6 w-11 rounded-full bg-slate-300 dark:bg-slate-800 after:absolute after:left-[2px] after:top-[2px] after:h-5 after:w-5 after:rounded-full after:bg-white after:transition-all peer-checked:bg-cyan-500 peer-checked:after:translate-x-full"></div>
+              </label>
+            </div>
+            <div class="space-y-1.5 text-xs">
+              <label class="block font-medium" style="color: var(--text-secondary);">Webhook URL</label>
+              <input type="text" value="https://open.feishu.cn/open-apis/bot/v2/hook/8a718c3-xxx-sample" class="glass-sub w-full rounded-xl px-3.5 py-2.5 font-mono text-[11px] outline-none focus:border-cyan-500" style="color: var(--text-main);">
+            </div>
+          </div>
+          <div class="flex items-center justify-between border-t pt-4" style="border-color: var(--header-border);">
+            <span class="flex items-center gap-1.5 text-[11px] font-medium text-emerald-500">
+              <span class="h-1.5 w-1.5 rounded-full bg-emerald-500"></span> 已配置
+            </span>
+            <div class="flex gap-2">
+              <button onclick="showToast('已向 Webhook 发送测试告警！')" class="glass-sub rounded-xl px-3.5 py-1.5 text-xs font-semibold hover:scale-105 transition" style="color: var(--text-secondary);">发送测试</button>
+              <button onclick="showToast('Webhook 通道配置已保存！')" class="rounded-xl bg-cyan-500 px-4 py-1.5 text-xs font-semibold text-white hover:bg-cyan-400 transition">保存</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 通道 2: Telegram Bot -->
+        <div class="glass-card rounded-2xl p-6 flex flex-col justify-between gap-5">
+          <div class="space-y-4">
+            <div class="flex items-start justify-between">
+              <div class="flex items-center gap-3">
+                <div class="flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-500/10 text-indigo-500 border border-indigo-500/20">
+                  <svg class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 19l9 2-9-18-9 18 9-2zm0 0v-8"/></svg>
+                </div>
+                <div>
+                  <h4 class="text-sm font-bold" style="color: var(--text-main);">Telegram Bot</h4>
+                  <p class="text-[11px]" style="color: var(--text-muted);">直接推送至个人对话或运维群组</p>
+                </div>
+              </div>
+              <label class="relative inline-flex cursor-pointer items-center">
+                <input type="checkbox" checked class="peer sr-only">
+                <div class="peer h-6 w-11 rounded-full bg-slate-300 dark:bg-slate-800 after:absolute after:left-[2px] after:top-[2px] after:h-5 after:w-5 after:rounded-full after:bg-white after:transition-all peer-checked:bg-cyan-500 peer-checked:after:translate-x-full"></div>
+              </label>
+            </div>
+            <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 text-xs">
+              <div class="space-y-1.5">
+                <label class="block font-medium" style="color: var(--text-secondary);">Bot Token</label>
+                <input type="password" value="123456789:ABCdefGHIjklMNOpqrsTUVwxyz" class="glass-sub w-full rounded-xl px-3.5 py-2.5 font-mono text-[11px] outline-none focus:border-cyan-500" style="color: var(--text-main);">
+              </div>
+              <div class="space-y-1.5">
+                <label class="block font-medium" style="color: var(--text-secondary);">Chat ID</label>
+                <input type="text" value="-100123456789" class="glass-sub w-full rounded-xl px-3.5 py-2.5 font-mono text-[11px] outline-none focus:border-cyan-500" style="color: var(--text-main);">
+              </div>
+            </div>
+          </div>
+          <div class="flex items-center justify-between border-t pt-4" style="border-color: var(--header-border);">
+            <span class="flex items-center gap-1.5 text-[11px] font-medium text-emerald-500">
+              <span class="h-1.5 w-1.5 rounded-full bg-emerald-500"></span> 已配置
+            </span>
+            <div class="flex gap-2">
+              <button onclick="showToast('已向 Telegram 发送测试告警！')" class="glass-sub rounded-xl px-3.5 py-1.5 text-xs font-semibold hover:scale-105 transition" style="color: var(--text-secondary);">发送测试</button>
+              <button onclick="showToast('Telegram 通道配置已保存！')" class="rounded-xl bg-cyan-500 px-4 py-1.5 text-xs font-semibold text-white hover:bg-cyan-400 transition">保存</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ========================================== -->
+    <!-- 视图 4：系统设置 (SETTINGS) — 仅系统级基础设施配置 -->
+    <!-- ========================================== -->
+    <section id="view-settings" class="hidden space-y-5">
+      <div>
+        <h2 class="text-xl font-bold tracking-tight" style="color: var(--text-main);">系统设置</h2>
+        <p class="mt-1 text-xs" style="color: var(--text-muted);">管理 SQLite 存储保留策略、采集网络与系统运行参数；告警规则与通知通道请前往「告警中心」。</p>
+      </div>
+
+      <div class="grid grid-cols-1 gap-6 lg:grid-cols-12">
+        <!-- 左侧分组导航 -->
+        <aside class="lg:col-span-3 space-y-1">
+          <button onclick="switchSettingsTab('storage')" id="settings-nav-storage" class="settings-nav-btn w-full flex items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-left text-xs font-semibold bg-sky-500/15 text-sky-600 dark:bg-slate-800 dark:text-white transition">
+            <svg class="h-4 w-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 7v10c0 2.21 3.582 4 8 4s8-1.79 8-4V7M4 7c0 2.21 3.582 4 8 4s8-1.79 8-4M4 7c0-2.21 3.582-4 8-4s8 1.79 8 4"/></svg>
+            <span>存储与保留</span>
+          </button>
+          <button onclick="switchSettingsTab('network')" id="settings-nav-network" class="settings-nav-btn w-full flex items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-left text-xs font-medium transition hover:bg-slate-500/10" style="color: var(--text-muted);">
+            <svg class="h-4 w-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 12a9 9 0 01-9 9m9-9a9 9 0 00-9-9m9 9H3m9 9a9 9 0 01-9-9m9 9c1.657 0 3-4.03 3-9s-1.343-9-3-9m0 18c-1.657 0-3-4.03-3-9s1.343-9 3-9"/></svg>
+            <span>采集与网络</span>
+          </button>
+          <button onclick="switchSettingsTab('about')" id="settings-nav-about" class="settings-nav-btn w-full flex items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-left text-xs font-medium transition hover:bg-slate-500/10" style="color: var(--text-muted);">
+            <svg class="h-4 w-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+            <span>系统信息</span>
+          </button>
+
+          <div class="hidden lg:block pt-4 mt-4 border-t" style="border-color: var(--header-border);">
+            <button onclick="switchTab('alerts'); switchAlertTab('rules');" class="w-full flex items-center justify-between rounded-xl px-3.5 py-2 text-[11px] glass-sub hover:border-cyan-500/40 transition" style="color: var(--text-muted);">
+              <span>配置告警规则与通知</span>
+              <span class="text-cyan-500">→</span>
+            </button>
+          </div>
+        </aside>
+
+        <!-- 右侧专注表单区 -->
+        <div class="lg:col-span-9">
+          <!-- 分组 1：存储与保留 -->
+          <div id="settings-panel-storage" class="glass-card rounded-2xl p-6 space-y-6">
+            <div class="border-b pb-4" style="border-color: var(--header-border);">
+              <h3 class="font-bold text-base" style="color: var(--text-main);">数据保留期与容量预估</h3>
+              <p class="text-xs mt-0.5" style="color: var(--text-muted);">修改后立即写入 SQLite WAL 并自动触发过期数据清理任务。</p>
+            </div>
+
+            <div class="space-y-6">
+              <!-- 滑块 1: 30s 原始表保留天数 -->
+              <div class="space-y-2">
+                <div class="flex justify-between text-xs font-mono">
+                  <span class="font-medium" style="color: var(--text-secondary);">30s 细粒度原始表保留天数 (metrics_raw)</span>
+                  <span class="text-cyan-500 font-bold text-sm" id="val-raw-days">7 天</span>
+                </div>
+                <input type="range" min="1" max="30" step="1" value="7" oninput="updateRawDays(this.value)" class="w-full h-1.5 rounded-lg appearance-none cursor-pointer accent-cyan-500" style="background-color: var(--track-bg);">
+                <p class="text-[11px]" style="color: var(--text-muted);">查询 1h / 6h / 24h / 7d 自动路由至此表，保障秒级细腻曲线。</p>
+              </div>
+
+              <!-- 滑块 2: 5m 聚合表保留天数 -->
+              <div class="space-y-2 border-t pt-5" style="border-color: var(--header-border);">
+                <div class="flex justify-between text-xs font-mono">
+                  <span class="font-medium" style="color: var(--text-secondary);">5m 降采样聚合表保留天数 (metrics_5m)</span>
+                  <span class="text-cyan-500 font-bold text-sm" id="val-agg-days">90 天</span>
+                </div>
+                <input type="range" min="7" max="365" step="7" value="90" oninput="updateAggDays(this.value)" class="w-full h-1.5 rounded-lg appearance-none cursor-pointer accent-cyan-500" style="background-color: var(--track-bg);">
+                <p class="text-[11px]" style="color: var(--text-muted);">查询 30d / 90d 自动路由至聚合表，查询飞速无卡顿。</p>
+              </div>
+
+              <!-- 滑块 3: 告警事件流水保留天数 -->
+              <div class="space-y-2 border-t pt-5" style="border-color: var(--header-border);">
+                <div class="flex justify-between text-xs font-mono">
+                  <span class="font-medium" style="color: var(--text-secondary);">告警事件流水保留天数 (alert_events)</span>
+                  <span class="text-cyan-500 font-bold text-sm" id="val-event-days">30 天</span>
+                </div>
+                <input type="range" min="7" max="180" step="1" value="30" oninput="document.getElementById('val-event-days').innerText = this.value + ' 天'" class="w-full h-1.5 rounded-lg appearance-none cursor-pointer accent-cyan-500" style="background-color: var(--track-bg);">
+                <p class="text-[11px]" style="color: var(--text-muted);">超期的历史告警与恢复记录将自动清理。</p>
+              </div>
+
+              <!-- 容量计算器卡片 -->
+              <div class="rounded-xl border border-cyan-500/20 bg-cyan-500/5 p-4 space-y-2.5">
+                <div class="flex flex-wrap justify-between items-center gap-2">
+                  <div class="flex items-center gap-2">
+                    <span class="text-xs font-semibold text-cyan-600 dark:text-cyan-400">SQLite 磁盘容量动态预估</span>
+                    <span class="text-[11px] font-mono glass-sub rounded px-1.5 py-0.5" style="color: var(--text-muted);">按 12 台节点</span>
+                  </div>
+                  <span class="font-mono text-base font-bold text-cyan-500" id="val-est-total">~156 MB</span>
+                </div>
+                <div class="flex h-2 overflow-hidden rounded-full" style="background-color: var(--track-bg);">
+                  <div id="bar-raw-est" class="bg-cyan-500 transition-all duration-300" style="width: 72%"></div>
+                  <div id="bar-agg-est" class="bg-blue-600 transition-all duration-300" style="width: 28%"></div>
+                </div>
+                <div class="flex justify-between text-[11px] font-mono" style="color: var(--text-muted);">
+                  <span id="desc-raw-est">30s 原始表: ~112 MB</span>
+                  <span id="desc-agg-est">5m 聚合表: ~44 MB</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="flex flex-wrap items-center justify-between gap-3 border-t pt-4" style="border-color: var(--header-border);">
+              <button onclick="showToast('已触发过期数据清理任务（释放约 12.4 MB）')" class="glass-sub rounded-xl px-4 py-2 text-xs font-semibold hover:scale-105 transition" style="color: var(--text-secondary);">立即清理过期数据</button>
+              <button onclick="showToast('存储保留策略已保存并同步至 SQLite WAL！')" class="rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 px-5 py-2 text-xs font-semibold text-white shadow-lg shadow-cyan-500/20 hover:brightness-110 transition">保存存储设置</button>
+            </div>
+          </div>
+
+          <!-- 分组 2：采集与网络 -->
+          <div id="settings-panel-network" class="hidden glass-card rounded-2xl p-6 space-y-6">
+            <div class="border-b pb-4" style="border-color: var(--header-border);">
+              <h3 class="font-bold text-base" style="color: var(--text-main);">采集与网络</h3>
+              <p class="text-xs mt-0.5" style="color: var(--text-muted);">配置探针 Agent 的全局网络探测与上报参数。</p>
+            </div>
+
+            <div class="space-y-5 text-xs">
+              <div class="space-y-1.5">
+                <label class="block font-medium" style="color: var(--text-secondary);">探针上报基础地址 (Server URL)</label>
+                <input type="text" value="https://probe.mycompany.com" class="glass-sub w-full rounded-xl px-3.5 py-2.5 font-mono outline-none focus:border-cyan-500" style="color: var(--text-main);">
+                <p class="text-[11px]" style="color: var(--text-muted);">用于生成「添加节点」一键安装脚本中的默认回连地址。</p>
+              </div>
+
+              <div class="flex items-center justify-between border-t pt-5" style="border-color: var(--header-border);">
+                <div class="pr-4">
+                  <div class="font-semibold text-sm" style="color: var(--text-main);">纯内网环境公网 IP 嗅探开关</div>
+                  <div class="text-[11px] mt-0.5" style="color: var(--text-muted);">无反向代理透传真实 IP 时，低频向 ipify 探测公网出口地址作为兜底。</div>
+                </div>
+                <label class="relative inline-flex cursor-pointer items-center shrink-0">
+                  <input type="checkbox" checked class="peer sr-only">
+                  <div class="peer h-6 w-11 rounded-full bg-slate-300 dark:bg-slate-800 after:absolute after:left-[2px] after:top-[2px] after:h-5 after:w-5 after:rounded-full after:bg-white after:transition-all peer-checked:bg-cyan-500 peer-checked:after:translate-x-full"></div>
+                </label>
+              </div>
+
+              <div class="flex items-center justify-between border-t pt-5" style="border-color: var(--header-border);">
+                <div class="pr-4">
+                  <div class="font-semibold text-sm" style="color: var(--text-main);">忽略虚拟网卡与临时挂载点</div>
+                  <div class="text-[11px] mt-0.5" style="color: var(--text-muted);">自动过滤 docker0、veth*、tmpfs 等非物理指标，保持看板整洁。</div>
+                </div>
+                <label class="relative inline-flex cursor-pointer items-center shrink-0">
+                  <input type="checkbox" checked class="peer sr-only">
+                  <div class="peer h-6 w-11 rounded-full bg-slate-300 dark:bg-slate-800 after:absolute after:left-[2px] after:top-[2px] after:h-5 after:w-5 after:rounded-full after:bg-white after:transition-all peer-checked:bg-cyan-500 peer-checked:after:translate-x-full"></div>
+                </label>
+              </div>
+            </div>
+
+            <div class="flex justify-end border-t pt-4" style="border-color: var(--header-border);">
+              <button onclick="showToast('采集与网络设置已保存！')" class="rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 px-5 py-2 text-xs font-semibold text-white shadow-lg shadow-cyan-500/20 hover:brightness-110 transition">保存网络设置</button>
+            </div>
+          </div>
+
+          <!-- 分组 3：系统信息 -->
+          <div id="settings-panel-about" class="hidden glass-card rounded-2xl p-6 space-y-5">
+            <div class="border-b pb-4" style="border-color: var(--header-border);">
+              <h3 class="font-bold text-base" style="color: var(--text-main);">系统信息</h3>
+              <p class="text-xs mt-0.5" style="color: var(--text-muted);">当前 falconPulse 实例的运行状态与环境概览。</p>
+            </div>
+
+            <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 text-xs">
+              <div class="glass-sub rounded-xl p-3.5 space-y-1">
+                <span style="color: var(--text-faint);">程序版本</span>
+                <p class="font-mono font-bold text-sm" style="color: var(--text-main);">v0.4.2-probe</p>
+              </div>
+              <div class="glass-sub rounded-xl p-3.5 space-y-1">
+                <span style="color: var(--text-faint);">数据库引擎</span>
+                <p class="font-mono font-bold text-sm text-emerald-500">SQLite 3 (WAL)</p>
+              </div>
+              <div class="glass-sub rounded-xl p-3.5 space-y-1">
+                <span style="color: var(--text-faint);">纳管节点</span>
+                <p class="font-mono font-bold text-sm" style="color: var(--text-main);">12 台 (11 在线)</p>
+              </div>
+              <div class="glass-sub rounded-xl p-3.5 space-y-1">
+                <span style="color: var(--text-faint);">界面主题</span>
+                <button onclick="toggleTheme()" class="font-semibold text-cyan-500 hover:underline">点击切换明亮 / 暗黑</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- ========================================== -->
+  <!-- 弹窗：添加节点 & 一键安装命令生成 -->
+  <!-- ========================================== -->
+  <div id="modal-add-node" class="fixed inset-0 z-50 hidden flex items-center justify-center bg-black/60 p-4 backdrop-blur-md">
+    <div class="glass-card w-full max-w-lg rounded-2xl p-6 shadow-2xl space-y-5">
+      <div class="flex items-center justify-between border-b pb-3" style="border-color: var(--header-border);">
+        <div class="flex items-center gap-2">
+          <div class="h-2.5 w-2.5 rounded-full bg-cyan-500"></div>
+          <h3 class="font-bold text-base" style="color: var(--text-main);">添加监控节点 · 一键命令安装</h3>
+        </div>
+        <button onclick="closeAddNodeModal()" class="text-slate-400 hover:text-cyan-500 text-lg">✕</button>
+      </div>
+
+      <div id="step-form" class="space-y-4 text-xs">
+        <div class="space-y-1.5">
+          <label class="font-medium" style="color: var(--text-secondary);">节点显示名称</label>
+          <input type="text" id="new-node-name" value="us-west-gpu-01" class="glass-sub w-full rounded-xl px-3.5 py-2.5 font-mono outline-none focus:border-cyan-500" style="color: var(--text-main);">
+        </div>
+
+        <div class="space-y-1.5">
+          <label class="font-medium" style="color: var(--text-secondary);">分组标签 (Region / Group)</label>
+          <input type="text" id="new-node-group" value="美西硅谷" class="glass-sub w-full rounded-xl px-3.5 py-2.5 font-mono outline-none focus:border-cyan-500" style="color: var(--text-main);">
+        </div>
+
+        <div class="flex justify-end gap-3 pt-2">
+          <button onclick="closeAddNodeModal()" class="glass-sub rounded-xl px-4 py-2 font-medium transition hover:scale-105" style="color: var(--text-muted);">取消</button>
+          <button onclick="generateInstallCmd()" class="rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 px-5 py-2 font-semibold text-white shadow-lg shadow-cyan-500/20 hover:brightness-110 transition">生成一键安装脚本</button>
+        </div>
+      </div>
+
+      <div id="step-cmd" class="hidden space-y-4 text-xs">
+        <p class="leading-relaxed" style="color: var(--text-secondary);">
+          复制以下一键命令，在目标 Linux 服务器上以 root 权限运行。脚本会自动识别架构并注册为 <b>systemd 守护进程</b>：
+        </p>
+
+        <div class="glass-sub relative rounded-xl p-4 font-mono text-[11px] text-cyan-600 dark:text-cyan-300 break-all leading-normal">
+          <code id="install-cmd-text">curl -fsSL https://probe.mycompany.com/install.sh | sudo bash -s -- fp_tok_7c9f821a88b901</code>
+        </div>
+
+        <div class="flex items-center justify-between pt-2">
+          <span class="text-emerald-500 flex items-center gap-1.5 font-semibold">
+            <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/></svg>
+            Token 已生成并写入 SQLite
+          </span>
+          <div class="flex gap-2">
+            <button onclick="closeAddNodeModal()" class="glass-sub rounded-xl px-4 py-2 font-medium transition hover:scale-105" style="color: var(--text-muted);">完成</button>
+            <button onclick="copyInstallCmd()" class="rounded-xl bg-cyan-500 px-5 py-2 font-semibold text-white hover:bg-cyan-400 transition">复制命令</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 弹窗：新增告警规则 -->
+  <div id="modal-add-rule" class="fixed inset-0 z-50 hidden flex items-center justify-center bg-black/60 p-4 backdrop-blur-md">
+    <div class="glass-card w-full max-w-md rounded-2xl p-6 shadow-2xl space-y-5">
+      <div class="flex items-center justify-between border-b pb-3" style="border-color: var(--header-border);">
+        <div class="flex items-center gap-2">
+          <div class="h-2.5 w-2.5 rounded-full bg-cyan-500"></div>
+          <h3 class="font-bold text-base" style="color: var(--text-main);">新增告警规则</h3>
+        </div>
+        <button onclick="closeAddRuleModal()" class="text-slate-400 hover:text-cyan-500 text-lg">✕</button>
+      </div>
+      <div class="space-y-4 text-xs">
+        <div class="space-y-1.5">
+          <label class="font-medium" style="color: var(--text-secondary);">规则名称</label>
+          <input type="text" id="new-rule-name" value="系统负载过高预警" class="glass-sub w-full rounded-xl px-3.5 py-2.5 outline-none focus:border-cyan-500" style="color: var(--text-main);">
+        </div>
+        <div class="grid grid-cols-2 gap-3">
+          <div class="space-y-1.5">
+            <label class="font-medium" style="color: var(--text-secondary);">监控指标</label>
+            <select id="new-rule-metric" class="glass-sub w-full rounded-xl px-3 py-2.5 outline-none focus:border-cyan-500" style="color: var(--text-main);">
+              <option value="CPU">CPU 使用率 (%)</option>
+              <option value="RAM">内存使用率 (%)</option>
+              <option value="Disk">磁盘使用率 (%)</option>
+              <option value="Load1" selected>Load 1 负载</option>
+            </select>
+          </div>
+          <div class="space-y-1.5">
+            <label class="font-medium" style="color: var(--text-secondary);">触发阈值</label>
+            <input type="text" id="new-rule-threshold" value="4.0" class="glass-sub w-full rounded-xl px-3.5 py-2.5 font-mono outline-none focus:border-cyan-500" style="color: var(--text-main);">
+          </div>
+        </div>
+        <div class="grid grid-cols-2 gap-3">
+          <div class="space-y-1.5">
+            <label class="font-medium" style="color: var(--text-secondary);">严重级别</label>
+            <select id="new-rule-level" class="glass-sub w-full rounded-xl px-3 py-2.5 outline-none focus:border-cyan-500" style="color: var(--text-main);">
+              <option value="warning" selected>预警 (Warning)</option>
+              <option value="critical">严重 (Critical)</option>
+            </select>
+          </div>
+          <div class="space-y-1.5">
+            <label class="font-medium" style="color: var(--text-secondary);">连续防抖次数</label>
+            <input type="number" id="new-rule-count" min="1" max="10" value="3" class="glass-sub w-full rounded-xl px-3.5 py-2.5 font-mono outline-none focus:border-cyan-500" style="color: var(--text-main);">
+          </div>
+        </div>
+        <div class="flex justify-end gap-3 pt-2">
+          <button onclick="closeAddRuleModal()" class="glass-sub rounded-xl px-4 py-2 font-medium transition hover:scale-105" style="color: var(--text-muted);">取消</button>
+          <button onclick="submitNewRule()" class="rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 px-5 py-2 font-semibold text-white shadow-lg shadow-cyan-500/20 hover:brightness-110 transition">创建规则</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast 消息 -->
+  <div id="toast" class="fixed bottom-6 right-6 z-50 hidden glass-card rounded-xl px-4 py-3 text-xs font-semibold shadow-2xl">
+    <div class="flex items-center gap-2">
+      <svg class="h-4 w-4 text-emerald-500" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/></svg>
+      <span id="toast-text" style="color: var(--text-main);">通知消息</span>
+    </div>
+  </div>
+
+  <!-- 脚本逻辑 -->
+  <script>
+    // 1. 主题切换核心机制 (明亮 Light / 暗黑 Dark)
+    let currentTheme = localStorage.getItem('fp_theme') || 'dark';
+
+    function applyTheme(theme) {
+      currentTheme = theme;
+      localStorage.setItem('fp_theme', theme);
+      const html = document.documentElement;
+      const sunIcon = document.getElementById('icon-sun');
+      const moonIcon = document.getElementById('icon-moon');
+      const label = document.getElementById('theme-label');
+
+      if (theme === 'dark') {
+        html.classList.add('dark');
+        sunIcon.classList.remove('hidden');
+        moonIcon.classList.add('hidden');
+        label.innerText = '暗黑模式';
+      } else {
+        html.classList.remove('dark');
+        sunIcon.classList.add('hidden');
+        moonIcon.classList.remove('hidden');
+        label.innerText = '明亮模式';
+      }
+
+      // 如果已打开详情页，实时更新 Chart.js 的网格线和文字颜色
+      updateChartsTheme();
+    }
+
+    function toggleTheme() {
+      const next = currentTheme === 'dark' ? 'light' : 'dark';
+      applyTheme(next);
+      showToast(`已切换至 ${next === 'dark' ? '暗黑模式 🌙' : '明亮模式 ☀️'}`);
+    }
+
+    // 初始化应用主题
+    applyTheme(currentTheme);
+
+    // 2. Tab 切换
+    function switchTab(tabId) {
+      const views = ['overview', 'detail', 'alerts', 'settings'];
+      views.forEach(v => {
+        document.getElementById(`view-${v}`).classList.add('hidden');
+        const navBtn = document.getElementById(`nav-${v}`);
+        if (navBtn) {
+          navBtn.classList.remove('bg-sky-500/15', 'text-sky-600', 'dark:bg-slate-800', 'dark:text-white', 'shadow-sm');
+          navBtn.style.color = 'var(--text-muted)';
+        }
+      });
+      document.getElementById(`view-${tabId}`).classList.remove('hidden');
+      const activeNav = document.getElementById(`nav-${tabId}`);
+      if (activeNav) {
+        activeNav.classList.add('bg-sky-500/15', 'text-sky-600', 'dark:bg-slate-800', 'dark:text-white', 'shadow-sm');
+        activeNav.style.color = '';
+      }
+
+      if (tabId === 'detail') {
+        setTimeout(initDetailCharts, 50);
+      }
+    }
+
+    // 3. 卡片 / 表格视图切换
+    function setViewMode(mode) {
+      const grid = document.getElementById('nodes-grid');
+      const table = document.getElementById('nodes-table');
+      const btnGrid = document.getElementById('view-mode-grid');
+      const btnTable = document.getElementById('view-mode-table');
+
+      if (mode === 'grid') {
+        grid.classList.remove('hidden');
+        table.classList.add('hidden');
+        btnGrid.classList.add('bg-sky-500/15', 'text-cyan-500', 'dark:bg-slate-800', 'dark:text-cyan-400');
+        btnTable.classList.remove('bg-sky-500/15', 'text-cyan-500', 'dark:bg-slate-800', 'dark:text-cyan-400');
+      } else {
+        grid.classList.add('hidden');
+        table.classList.remove('hidden');
+        btnTable.classList.add('bg-sky-500/15', 'text-cyan-500', 'dark:bg-slate-800', 'dark:text-cyan-400');
+        btnGrid.classList.remove('bg-sky-500/15', 'text-cyan-500', 'dark:bg-slate-800', 'dark:text-cyan-400');
+      }
+    }
+
+    // 4. 点击节点卡片跳转详情
+    function selectNodeAndDetail(nodeId) {
+      switchTab('detail');
+    }
+
+    // 5. 分组筛选
+    function setFilterGroup(group) {
+      document.querySelectorAll('.group-btn').forEach(b => {
+        b.classList.remove('border-cyan-500/30', 'bg-cyan-500/10', 'text-cyan-500', 'dark:text-cyan-400');
+      });
+      event.currentTarget.classList.add('border-cyan-500/30', 'bg-cyan-500/10', 'text-cyan-500', 'dark:text-cyan-400');
+      showToast(`已筛选分组: ${group.toUpperCase()}`);
+    }
+
+    function handleSearch(q) {}
+
+    // 6. 添加节点弹窗控制
+    function openAddNodeModal() {
+      document.getElementById('modal-add-node').classList.remove('hidden');
+      document.getElementById('step-form').classList.remove('hidden');
+      document.getElementById('step-cmd').classList.add('hidden');
+    }
+    function closeAddNodeModal() {
+      document.getElementById('modal-add-node').classList.add('hidden');
+    }
+    function generateInstallCmd() {
+      document.getElementById('step-form').classList.add('hidden');
+      document.getElementById('step-cmd').classList.remove('hidden');
+      document.getElementById('install-cmd-text').innerText = `curl -fsSL https://probe.mycompany.com/install.sh | sudo bash -s -- fp_tok_${Math.random().toString(36).substring(2, 10)}`;
+    }
+    function copyInstallCmd() {
+      navigator.clipboard.writeText(document.getElementById('install-cmd-text').innerText);
+      showToast('安装命令已成功复制！');
+    }
+
+    // 7. 容量计算器 & 告警宽限期同步
+    let curGrace = 60, curRaw = 7, curAgg = 90;
+    function updateGraceSec(v) {
+      curGrace = v;
+      document.getElementById('val-grace-sec').innerText = `${v} 秒`;
+      document.querySelectorAll('.grace-mirror').forEach(el => {
+        el.innerText = `${v}s`;
+      });
+    }
+
+    // 7.1 告警中心子 Tab 切换
+    function switchAlertTab(tab) {
+      const tabs = ['events', 'rules', 'channels'];
+      tabs.forEach(t => {
+        document.getElementById(`alert-panel-${t}`).classList.add('hidden');
+        const btn = document.getElementById(`alert-tab-${t}`);
+        btn.classList.remove('text-cyan-500', 'border-cyan-500', 'font-semibold');
+        btn.classList.add('border-transparent', 'font-medium');
+        btn.style.color = 'var(--text-muted)';
+      });
+      document.getElementById(`alert-panel-${tab}`).classList.remove('hidden');
+      const active = document.getElementById(`alert-tab-${tab}`);
+      active.classList.add('text-cyan-500', 'border-cyan-500', 'font-semibold');
+      active.classList.remove('border-transparent', 'font-medium');
+      active.style.color = '';
+    }
+
+    // 7.2 系统设置左侧分组切换
+    function switchSettingsTab(tab) {
+      const tabs = ['storage', 'network', 'about'];
+      tabs.forEach(t => {
+        document.getElementById(`settings-panel-${t}`).classList.add('hidden');
+        const btn = document.getElementById(`settings-nav-${t}`);
+        btn.classList.remove('bg-sky-500/15', 'text-sky-600', 'dark:bg-slate-800', 'dark:text-white', 'font-semibold');
+        btn.classList.add('font-medium', 'hover:bg-slate-500/10');
+        btn.style.color = 'var(--text-muted)';
+      });
+      document.getElementById(`settings-panel-${tab}`).classList.remove('hidden');
+      const active = document.getElementById(`settings-nav-${tab}`);
+      active.classList.add('bg-sky-500/15', 'text-sky-600', 'dark:bg-slate-800', 'dark:text-white', 'font-semibold');
+      active.classList.remove('font-medium', 'hover:bg-slate-500/10');
+      active.style.color = '';
+    }
+
+    // 7.3 告警事件筛选与搜索
+    let currentAlertFilter = 'all';
+    let currentAlertSearch = '';
+    function filterAlertEvents(level, btn) {
+      currentAlertFilter = level;
+      document.querySelectorAll('.alert-filter-btn').forEach(b => {
+        b.classList.remove('border-cyan-500/30', 'bg-cyan-500/10', 'text-cyan-500', 'font-semibold');
+        b.classList.add('glass-sub', 'font-medium');
+        b.style.color = 'var(--text-muted)';
+      });
+      if (btn) {
+        btn.classList.add('border-cyan-500/30', 'bg-cyan-500/10', 'text-cyan-500', 'font-semibold');
+        btn.classList.remove('glass-sub', 'font-medium');
+        btn.style.color = '';
+      }
+      applyAlertEventFilters();
+    }
+    function searchAlertEvents(q) {
+      currentAlertSearch = (q || '').trim().toLowerCase();
+      applyAlertEventFilters();
+    }
+    function applyAlertEventFilters() {
+      const items = document.querySelectorAll('.alert-event-item');
+      let visible = 0;
+      items.forEach(item => {
+        const matchLevel = currentAlertFilter === 'all' || item.dataset.level === currentAlertFilter;
+        const matchText = !currentAlertSearch || (item.dataset.search || '').toLowerCase().includes(currentAlertSearch);
+        if (matchLevel && matchText) {
+          item.classList.remove('hidden');
+          visible++;
+        } else {
+          item.classList.add('hidden');
+        }
+      });
+      document.getElementById('alert-events-empty').classList.toggle('hidden', visible > 0);
+    }
+
+    // 7.4 确认处理告警事件
+    function ackAlertEvent(btn) {
+      const item = btn.closest('.alert-event-item');
+      if (item) item.classList.add('opacity-60');
+      btn.innerText = '已确认';
+      btn.disabled = true;
+      btn.className = 'rounded-lg glass-sub px-3 py-1.5 text-xs font-medium opacity-70 cursor-default';
+      showToast('已确认处理该告警事件');
+      updateAlertBadges();
+    }
+    function markAllAlertsRead() {
+      document.querySelectorAll('#alert-events-list button').forEach(b => {
+        if (b.innerText.trim() === '确认处理') ackAlertEvent(b);
+      });
+      showToast('所有活跃告警已标记为已处理');
+    }
+    function updateAlertBadges() {
+      const remaining = Array.from(document.querySelectorAll('#alert-events-list button')).filter(b => b.innerText.trim() === '确认处理').length;
+      const badge = document.getElementById('alert-tab-badge');
+      if (badge) {
+        badge.innerText = remaining;
+        badge.classList.toggle('hidden', remaining === 0);
+      }
+    }
+
+    // 7.5 告警规则弹窗与启用计数
+    function openAddRuleModal() {
+      document.getElementById('modal-add-rule').classList.remove('hidden');
+    }
+    function closeAddRuleModal() {
+      document.getElementById('modal-add-rule').classList.add('hidden');
+    }
+    function updateActiveRuleCount() {
+      const toggles = document.querySelectorAll('.rule-toggle');
+      const active = 1 + Array.from(toggles).filter(t => t.checked).length; // +1 为系统内置离线规则
+      const total = 1 + toggles.length;
+      const kpi = document.getElementById('kpi-alert-rules');
+      if (kpi) kpi.innerHTML = `${active} <span class="text-xs font-normal" style="color: var(--text-faint);">/ ${total}</span>`;
+    }
+    function submitNewRule() {
+      const name = document.getElementById('new-rule-name').value.trim() || '自定义告警规则';
+      const metric = document.getElementById('new-rule-metric').value;
+      const threshold = document.getElementById('new-rule-threshold').value.trim() || '80';
+      const level = document.getElementById('new-rule-level').value;
+      const count = document.getElementById('new-rule-count').value || '3';
+      const levelBadge = level === 'critical'
+        ? '<span class="rounded bg-rose-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-rose-500">严重</span>'
+        : '<span class="rounded bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-amber-500">预警</span>';
+
+      const row = document.createElement('div');
+      row.className = 'px-5 py-4 flex items-center justify-between gap-4 hover:bg-slate-500/5 transition';
+      row.innerHTML = `
+        <div class="space-y-1">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="text-sm font-bold" style="color: var(--text-main);">${name}</span>
+            ${levelBadge}
+            <span class="glass-sub rounded px-2 py-0.5 text-[11px] font-mono text-cyan-500">${metric} ≥ ${threshold}</span>
+          </div>
+          <p class="text-xs" style="color: var(--text-muted);">连续 ${count} 次采样达到阈值触发通知。</p>
+        </div>
+        <div class="flex items-center gap-3 shrink-0">
+          <button onclick="showToast('已打开规则编辑（原型演示）')" class="glass-sub rounded-lg px-2.5 py-1 text-[11px] font-medium hover:text-cyan-500 transition" style="color: var(--text-secondary);">编辑</button>
+          <label class="relative inline-flex cursor-pointer items-center">
+            <input type="checkbox" checked onchange="updateActiveRuleCount()" class="rule-toggle peer sr-only">
+            <div class="peer h-6 w-11 rounded-full bg-slate-300 dark:bg-slate-800 after:absolute after:left-[2px] after:top-[2px] after:h-5 after:w-5 after:rounded-full after:bg-white after:transition-all peer-checked:bg-cyan-500 peer-checked:after:translate-x-full"></div>
+          </label>
+        </div>`;
+      document.getElementById('alert-rules-list').appendChild(row);
+      closeAddRuleModal();
+      switchTab('alerts');
+      switchAlertTab('rules');
+      updateActiveRuleCount();
+      showToast(`已新增规则「${name}」`);
+    }
+    function updateRawDays(v) {
+      curRaw = v;
+      document.getElementById('val-raw-days').innerText = `${v} 天`;
+      calcCapacity();
+    }
+    function updateAggDays(v) {
+      curAgg = v;
+      document.getElementById('val-agg-days').innerText = `${v} 天`;
+      calcCapacity();
+    }
+    function calcCapacity() {
+      const nodes = 12;
+      const rawRows = nodes * 2 * 60 * 24 * curRaw;
+      const aggRows = nodes * 12 * 24 * curAgg;
+      const rawMB = Math.round((rawRows * 280) / (1024 * 1024));
+      const aggMB = Math.round((aggRows * 280) / (1024 * 1024));
+      const totalMB = rawMB + aggMB;
+
+      document.getElementById('val-est-total').innerText = `~${totalMB} MB`;
+      document.getElementById('desc-raw-est').innerText = `30s 原始表: ~${rawMB} MB`;
+      document.getElementById('desc-agg-est').innerText = `5m 聚合表: ~${aggMB} MB`;
+      
+      const rawPct = Math.round((rawMB / totalMB) * 100);
+      document.getElementById('bar-raw-est').style.width = `${rawPct}%`;
+      document.getElementById('bar-agg-est').style.width = `${100 - rawPct}%`;
+    }
+
+    function setTimeRange(r) {
+      document.querySelectorAll('.range-btn').forEach(b => {
+        b.classList.remove('bg-cyan-500', 'font-semibold', 'text-white', 'shadow');
+        b.classList.add('text-slate-400');
+      });
+      event.currentTarget.classList.add('bg-cyan-500', 'font-semibold', 'text-white', 'shadow');
+      event.currentTarget.classList.remove('text-slate-400');
+      showToast(`历史范围切换至: ${r}`);
+    }
+
+    function showToast(text) {
+      const toast = document.getElementById('toast');
+      document.getElementById('toast-text').innerText = text;
+      toast.classList.remove('hidden');
+      setTimeout(() => { toast.classList.add('hidden'); }, 2200);
+    }
+
+    // 8. 图表管理与多主题自适应
+    let chartInstances = [];
+    function getChartThemeColors() {
+      const isDark = document.documentElement.classList.contains('dark');
+      return {
+        grid: isDark ? '#1e293b' : '#e2e8f0',
+        tick: isDark ? '#64748b' : '#94a3b8'
+      };
+    }
+
+    function updateChartsTheme() {
+      if (!chartInstances.length) return;
+      const { grid, tick } = getChartThemeColors();
+      chartInstances.forEach(c => {
+        if (c.options.scales.x) {
+          c.options.scales.x.grid.color = grid;
+          c.options.scales.x.ticks.color = tick;
+        }
+        if (c.options.scales.y) {
+          c.options.scales.y.grid.color = grid;
+          c.options.scales.y.ticks.color = tick;
+        }
+        c.update();
+      });
+    }
+
+    let chartsInitialized = false;
+    function initDetailCharts() {
+      if (chartsInitialized) return;
+      chartsInitialized = true;
+
+      const labels = ['00:00', '02:00', '04:00', '06:00', '08:00', '10:00', '12:00', '14:00', '16:00', '18:00', '20:00', '22:00'];
+      const { grid, tick } = getChartThemeColors();
+      const commonGrid = { color: grid, drawBorder: false };
+
+      // CPU & RAM
+      const c1 = new Chart(document.getElementById('chart-cpu-mem'), {
+        type: 'line',
+        data: {
+          labels,
+          datasets: [
+            {
+              label: 'CPU (%)',
+              data: [28, 22, 19, 24, 45, 62, 58, 48, 52, 38, 34, 35],
+              borderColor: '#38bdf8',
+              backgroundColor: 'rgba(56, 189, 248, 0.12)',
+              fill: true,
+              tension: 0.3,
+              pointRadius: 0
+            },
+            {
+              label: '内存 (%)',
+              data: [45, 46, 46, 47, 48, 51, 52, 50, 49, 48, 48, 49],
+              borderColor: '#a855f7',
+              backgroundColor: 'rgba(168, 85, 247, 0.06)',
+              fill: true,
+              tension: 0.3,
+              pointRadius: 0
+            }
+          ]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: { legend: { display: false } },
+          scales: {
+            x: { grid: commonGrid, ticks: { color: tick, font: { size: 10 } } },
+            y: { max: 100, min: 0, grid: commonGrid, ticks: { color: tick, font: { size: 10 } } }
+          }
+        }
+      });
+      chartInstances.push(c1);
+
+      // Network
+      const c2 = new Chart(document.getElementById('chart-net'), {
+        type: 'line',
+        data: {
+          labels,
+          datasets: [
+            {
+              label: '发送 (Tx)',
+              data: [1.2, 0.8, 0.5, 0.9, 3.2, 5.8, 4.6, 3.9, 4.1, 2.8, 1.8, 1.9],
+              borderColor: '#10b981',
+              tension: 0.3,
+              pointRadius: 0
+            },
+            {
+              label: '接收 (Rx)',
+              data: [2.5, 1.4, 1.1, 1.8, 8.4, 14.2, 12.0, 9.8, 10.4, 7.2, 4.2, 4.5],
+              borderColor: '#0284c7',
+              tension: 0.3,
+              pointRadius: 0
+            }
+          ]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: { legend: { display: false } },
+          scales: {
+            x: { grid: commonGrid, ticks: { color: tick, font: { size: 10 } } },
+            y: { grid: commonGrid, ticks: { color: tick, font: { size: 10 } } }
+          }
+        }
+      });
+      chartInstances.push(c2);
+
+      // Disk Max
+      const c3 = new Chart(document.getElementById('chart-disk'), {
+        type: 'line',
+        data: {
+          labels,
+          datasets: [{
+            label: '最高挂载盘 (%)',
+            data: [61.2, 61.3, 61.4, 61.5, 61.7, 61.8, 62.0, 62.0, 62.1, 62.1, 62.1, 62.0],
+            borderColor: '#f59e0b',
+            tension: 0.1,
+            pointRadius: 0
+          }]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: { legend: { display: false } },
+          scales: {
+            x: { grid: commonGrid, ticks: { color: tick, font: { size: 10 } } },
+            y: { max: 100, min: 0, grid: commonGrid, ticks: { color: tick, font: { size: 10 } } }
+          }
+        }
+      });
+      chartInstances.push(c3);
+
+      // Load 1
+      const c4 = new Chart(document.getElementById('chart-load'), {
+        type: 'line',
+        data: {
+          labels,
+          datasets: [{
+            label: 'Load 1',
+            data: [0.8, 0.6, 0.4, 0.7, 1.9, 2.8, 2.4, 1.8, 2.1, 1.5, 1.4, 1.48],
+            borderColor: '#ec4899',
+            backgroundColor: 'rgba(236, 72, 153, 0.08)',
+            fill: true,
+            tension: 0.3,
+            pointRadius: 0
+          }]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: { legend: { display: false } },
+          scales: {
+            x: { grid: commonGrid, ticks: { color: tick, font: { size: 10 } } },
+            y: { min: 0, grid: commonGrid, ticks: { color: tick, font: { size: 10 } } }
+          }
+        }
+      });
+      chartInstances.push(c4);
+    }
+
+    // 9. 动态脉冲遥测微波动模拟
+    setInterval(() => {
+      document.querySelectorAll('.node-cpu-val').forEach(el => {
+        const delta = (Math.random() * 4 - 2).toFixed(1);
+        let cur = parseFloat(el.innerText);
+        cur = Math.min(Math.max(cur + parseFloat(delta), 10), 90).toFixed(1);
+        el.innerText = `${cur}%`;
+        const bar = el.closest('div').parentElement.querySelector('.node-cpu-bar');
+        if (bar) bar.style.width = `${cur}%`;
+      });
+    }, 2500);
+  </script>
+</body>
+</html>

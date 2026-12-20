@@ -1,0 +1,318 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"log"
+	"math/rand"
+	"net/http"
+	"net/url"
+	"os"
+	"os/signal"
+	"strings"
+	"sync/atomic"
+	"syscall"
+	"time"
+
+	"falconpulse/internal/buildinfo"
+	"falconpulse/internal/collector"
+	"falconpulse/internal/protocol"
+	"falconpulse/internal/selfupdate"
+
+	"github.com/gorilla/websocket"
+)
+
+// minAgentBinaryBytes 升级下载的合理下限（Go 二进制至少几 MB），防止把错误页刷成 Agent
+const minAgentBinaryBytes = 1 << 20
+
+// upgrading 同一时刻只允许一次升级，避免重复指令互相踩踌
+var upgrading atomic.Bool
+
+func main() {
+	serverURL := flag.String("server", envOrDefault("FP_SERVER", "ws://127.0.0.1:8080"), "falconPulse server base URL (http(s):// or ws(s)://)")
+	token := flag.String("token", envOrDefault("FP_TOKEN", ""), "node authentication token")
+	interval := flag.Duration("interval", 2*time.Second, "metrics report interval")
+	probePubIP := flag.Bool("probe-public-ip", envOrDefault("FP_PROBE_PUBLIC_IP", "true") == "true", "probe public IP via ipify as fallback")
+	rollback := flag.Bool("rollback", false, "用升级备份 (.bak) 恢复上一个版本的 Agent 后退出")
+	printVersion := flag.Bool("print-version", false, "打印 Agent 版本信息后退出")
+	flag.Parse()
+
+	if *printVersion {
+		fmt.Println(buildinfo.String())
+		return
+	}
+
+	// 升级不自动、回滚也不自动：这个开关就是手动回滚的入口
+	if *rollback {
+		exe, err := os.Executable()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "定位自身可执行文件失败: %v\n", err)
+			os.Exit(1)
+		}
+		path, err := selfupdate.Rollback(exe)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "%v\n", err)
+			os.Exit(1)
+		}
+		fmt.Printf("已用备份恢复 %s；重启服务生效：systemctl restart falconpulse-agent\n", path)
+		return
+	}
+
+	if *token == "" {
+		log.Fatal("missing node token: pass -token or set FP_TOKEN")
+	}
+
+	wsURL, err := buildWSURL(*serverURL, *token)
+	if err != nil {
+		log.Fatalf("invalid server URL: %v", err)
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	col := collector.New(*probePubIP)
+	// 预热一次网络计数器，让首条上报的速率更准确
+	_ = col.Collect(ctx)
+
+	backoff := time.Second
+	const maxBackoff = 30 * time.Second
+
+	for {
+		if ctx.Err() != nil {
+			log.Println("agent shutting down")
+			return
+		}
+
+		err := runSession(ctx, wsURL, *serverURL, *token, *interval, col)
+		if ctx.Err() != nil {
+			return
+		}
+		if err != nil {
+			log.Printf("connection closed: %v", err)
+		}
+
+		// 指数退避 + 随机抖动，防止跨境网络抖动时多机重连雪崩
+		jitter := time.Duration(rand.Int63n(int64(backoff / 2)))
+		wait := backoff + jitter
+		log.Printf("reconnecting in %v...", wait.Round(100*time.Millisecond))
+
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+
+		backoff *= 2
+		if backoff > maxBackoff {
+			backoff = maxBackoff
+		}
+	}
+}
+
+func runSession(ctx context.Context, wsURL, serverBase, token string, interval time.Duration, col *collector.Collector) error {
+	dialer := websocket.Dialer{
+		HandshakeTimeout: 10 * time.Second,
+	}
+	header := http.Header{}
+	header.Set("X-Agent-Token", token)
+
+	conn, _, err := dialer.DialContext(ctx, wsURL, header)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+
+	log.Printf("connected to %s", sanitizeURL(wsURL))
+
+	// 强心跳 + 读超时，防止跨境半开连接
+	_ = conn.SetReadDeadline(time.Now().Add(35 * time.Second))
+	conn.SetPongHandler(func(string) error {
+		return conn.SetReadDeadline(time.Now().Add(35 * time.Second))
+	})
+
+	// upgradeCh 接服务端主动下发的升级指令（只有界面上点了“升级”才会有）
+	upgradeCh := make(chan protocol.UpgradeCmd, 1)
+
+	readErrCh := make(chan error, 1)
+	go func() {
+		for {
+			_, data, err := conn.ReadMessage()
+			if err != nil {
+				readErrCh <- err
+				return
+			}
+			_ = conn.SetReadDeadline(time.Now().Add(35 * time.Second))
+
+			var env protocol.Envelope
+			if json.Unmarshal(data, &env) != nil {
+				continue
+			}
+			switch env.Type {
+			case protocol.MsgUpgrade:
+				if env.Upgrade == nil {
+					log.Printf("收到升级指令但内容为空，忽略")
+					break
+				}
+				select {
+				case upgradeCh <- *env.Upgrade:
+				default:
+					log.Printf("升级指令己在排队，忽略重复下发")
+				}
+			case protocol.MsgConfig:
+				log.Printf("收到配置更新（当前版本只记录）")
+			default:
+				// 新版服务端可能下发旧 Agent 不认的消息，记录下来便于版本错配时排查
+				log.Printf("收到未处理的消息类型: %s", env.Type)
+			}
+		}
+	}()
+
+	// 连接建立先发一次静态主机信息（带自身版本，服务端据此判断是否可升级）
+	if err := writeJSON(conn, helloEnvelope(ctx, col)); err != nil {
+		return err
+	}
+
+	metricTicker := time.NewTicker(interval)
+	defer metricTicker.Stop()
+	pingTicker := time.NewTicker(10 * time.Second)
+	defer pingTicker.Stop()
+	hostTicker := time.NewTicker(10 * time.Minute)
+	defer hostTicker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			_ = conn.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, "bye"))
+			return nil
+		case err := <-readErrCh:
+			return err
+		case cmd := <-upgradeCh:
+			// 手动升级：下载在独立协程里跑，采集与心跳不中断；成功后进程退出或自举
+			go startUpgrade(conn, serverBase, cmd)
+		case <-pingTicker.C:
+			_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+			if err := conn.WriteMessage(websocket.PingMessage, nil); err != nil {
+				return err
+			}
+		case <-hostTicker.C:
+			if err := writeJSON(conn, helloEnvelope(ctx, col)); err != nil {
+				return err
+			}
+		case <-metricTicker.C:
+			if err := writeJSON(conn, protocol.Envelope{
+				Type:    protocol.MsgMetrics,
+				Metrics: col.Collect(ctx),
+			}); err != nil {
+				return err
+			}
+		}
+	}
+}
+
+func writeJSON(conn *websocket.Conn, v any) error {
+	_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	return conn.WriteJSON(v)
+}
+
+// helloEnvelope 组装静态信息上报；升级后新进程重连会带着新版本号，
+// 服务端就是靠这个变化判定手动升级是否成功。
+func helloEnvelope(ctx context.Context, col *collector.Collector) protocol.Envelope {
+	return protocol.Envelope{
+		Type:  protocol.MsgHello,
+		Proto: protocol.ProtocolVersion,
+		Host:  buildinfo.Stamp(col.HostInfo(ctx)),
+	}
+}
+
+func buildWSURL(raw, token string) (string, error) {
+	u, err := url.Parse(strings.TrimRight(raw, "/"))
+	if err != nil {
+		return "", err
+	}
+	switch u.Scheme {
+	case "http":
+		u.Scheme = "ws"
+	case "https":
+		u.Scheme = "wss"
+	case "ws", "wss":
+	default:
+		u.Scheme = "ws"
+	}
+	u.Path = strings.TrimRight(u.Path, "/") + "/api/agent/ws"
+	q := u.Query()
+	q.Set("token", token)
+	u.RawQuery = q.Encode()
+	return u.String(), nil
+}
+
+// startUpgrade 执行服务端下发的手动升级：下载 → 校验 sha256 → 同目录替换 → 重启。
+// 下载期间采集与心跳照常；失败不会打断进程，旧版本继续跑。成功后交给 systemd 拉起
+// （或 exec 自举），重连时 hello 会带上新版本号，服务端据此判定升级完成。
+func startUpgrade(conn *websocket.Conn, serverBase string, cmd protocol.UpgradeCmd) {
+	if !upgrading.CompareAndSwap(false, true) {
+		log.Printf("已有一次升级在进行中，忽略 v%s 的指令", cmd.Version)
+		return
+	}
+	defer upgrading.Store(false)
+
+	// 架构对不上就不刷机：服务端应该按上报架构选包，错配时宁可不做
+	if want := strings.TrimSpace(cmd.Arch); want != "" && want != buildinfo.AgentArch() {
+		log.Printf("升级指令架构为 %s，本机是 %s，已中止", want, buildinfo.AgentArch())
+		return
+	}
+
+	log.Printf("开始升级到 v%s (%s): %s", cmd.Version, cmd.Arch, cmd.Path)
+
+	ctx, cancel := context.WithTimeout(context.Background(), selfupdate.DefaultTimeout+30*time.Second)
+	defer cancel()
+
+	res, err := selfupdate.Run(ctx, selfupdate.Options{
+		BaseURL: serverBase,
+		Path:    cmd.Path,
+		SHA256:  cmd.SHA256,
+		Size:    cmd.Size,
+		Version: cmd.Version,
+		MinSize: minAgentBinaryBytes,
+	})
+	if err != nil {
+		log.Printf("升级失败: %v（继续使用 %s 运行）", err, buildinfo.Version)
+		return
+	}
+
+	log.Printf("二进制已替换 (%d 字节，备份 %s)，准备重启进程", res.Size, res.BackupPath)
+	_ = conn.Close() // 让服务端尽快感知断连，重连后上报新的版本号
+
+	if selfupdate.RunningUnderSystemd() {
+		log.Printf("由 systemd 托管，退出进程等待自动拉起")
+		os.Exit(0)
+	}
+	// 必须用替换后的路径自举：旧文件已被改名成 .bak，/proc/self/exe 会跟着旧 inode 跑
+	if err := selfupdate.ExecSelf(res.NewPath); err != nil {
+		// 自举失败不退出：文件已是新版，进程仍是旧版，重启服务后生效，采集不断
+		log.Printf("自举重启失败: %v（二进制已更新，重启进程即生效）", err)
+	}
+}
+
+func sanitizeURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return raw
+	}
+	q := u.Query()
+	if q.Has("token") {
+		q.Set("token", "***")
+		u.RawQuery = q.Encode()
+	}
+	return u.String()
+}
+
+func envOrDefault(k, def string) string {
+	if v := strings.TrimSpace(os.Getenv(k)); v != "" {
+		return v
+	}
+	return def
+}

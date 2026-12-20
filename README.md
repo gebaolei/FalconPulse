@@ -1,0 +1,195 @@
+# falconPulse
+
+面向团队（~10 台服务器规模）的轻量级服务器探针工具。**Go + Vue 3 + SQLite（WAL）**，单二进制交付，零外部数据库依赖。
+
+## 核心特性
+
+- **实时监控看板**：WebSocket 秒级推送，展示 CPU 使用率与核心数、内存、**多挂载点磁盘**、内网/公网 IP、实时网速与累计流量。
+- **内置本机自监控**：Server 默认开启本机指标采集（复用 `collector`，无需额外启动 Agent），可通过 `-self-monitor=false` 关闭。
+- **跨境弱网防护**：Agent 10s Ping + Server 35s 读超时防半开连接，断线指数退避 + 随机抖动重连。
+- **双层历史图表（可配置）**：
+  - `30s` 原始表：默认保留 **7 天**（后台可调）
+  - `5m` 聚合表：默认保留 **90 天**（后台可调）
+  - 查询 `1h / 6h / 24h / 7d` 自动走原始表，`30d / 90d` 自动走聚合表。
+- **团队告警与通知**（全部在「告警中心」一个页面里闭环：事件流水 / 告警规则 / 通知通道）：
+  - **离线告警默认宽限期 `60s`**（告警中心 → 告警规则 里滑块调整）
+  - CPU / 内存 / 磁盘阈值告警（连续 N 次防抖），支持弹窗**新增 / 编辑 / 删除**规则
+  - 通知渠道：**飞书**（支持加签）、**企业微信群机器人**、**企业微信应用消息**（自建应用 gettoken + message/send）、通用 Webhook、Telegram；逐个渠道可点「发送测试」直接看 code / errmsg，推送失败会写进事件流水
+- **极简团队权限**：`admin`（增删节点、规则、系统设置、成员管理）与 `viewer`（只读查看，可再按**分组粒度**限定可见节点）；账号支持自助改用户名/密码，管理员可重置成员密码。
+- **一键安装 Agent**：后台添加节点后生成 `curl ... | sudo bash -s -- <TOKEN>` 安装命令。
+- **Agent 版本管理与一键升级**：看板 / 表格 / 详情页直接显示每台机器的 Agent 版本与构建时间，版本落后会出现「升级」按钮（也可「升级全部」）。**升级完全手动**——服务端不自动升级也不自动回滚，点了才下发；Agent 自己下载、校验 sha256、备份 `.bak`、原子替换并重启，结果写入告警中心。
+- **页面结构**（与 `prototype.html` 对齐）：
+  - **告警中心** `/pulse/alerts`：4 项 KPI（近 24h 严重 / 预警、启用规则、已接入通道）+ 三个子标签，`?tab=events|rules|channels` 可直接分享链接；
+  - **系统设置** `/pulse/settings`：左侧分组导航「存储与保留 / 采集与网络 / 成员与权限 / 系统信息」，`?section=` 深链；告警规则与通知通道已上到告警中心，本页只留基础设施配置。
+
+## 快速开始
+
+```bash
+# 1. 安装前端依赖并构建（输出到 cmd/server/dist）
+npm --prefix web install
+npm --prefix web run build
+
+# 2. 编译 Server（已内嵌前端）与 Agent
+make build
+
+# 3. 启动 Server（首次默认管理员：admin / admin123，可通过参数或环境变量覆盖）
+./bin/falconpulse-server -addr :8080 -db ./data/falconpulse.db
+```
+
+### 交叉编译 Linux Agent（供一键安装脚本下载）
+
+```bash
+make build-agents
+```
+
+生成的二进制位于 `data/bin/falconpulse-agent-linux-{amd64,arm64}`，同时生成版本清单 `data/bin/manifest.json`；Server 会自动在 `/downloads/` 下提供分发。
+
+已接入的节点后续升级只需重跑同一条命令（脚本会先下载临时文件、`mv -f` 原子替换二进制再 `systemctl restart`，不会触发 `Text file busy`）：
+
+```bash
+curl -fsSL http://<SERVER>:8080/pulse/install.sh | sudo bash -s -- <NODE_TOKEN>
+```
+
+## 统一 URL 前缀（默认 `/pulse`）
+
+Server 把**前端页面、`/api`、WebSocket、`install.sh`、`/downloads` 整套挂到前缀下**，方便在 nginx 里用单个 `location` 与同域其他服务共存：
+
+```bash
+./bin/falconpulse-server -base-path /pulse        # 默认值
+FP_BASE_PATH=/team/pulse ./bin/falconpulse-server # 两级前缀也可
+FP_BASE_PATH= ./bin/falconpulse-server            # 挂到根路径（独占域名时）
+```
+
+行为说明：
+
+- 访问 `/` 与 `/pulse` 均 **302 跳转到 `/pulse/`**；
+- 前缀外的根路径（如 `/api/nodes`）一律 **404**（带提示文案），不保留兼容别名 —— 升级后已部署的 Agent 需改用带前缀的地址：`-server http://<SERVER>:8080/pulse`（重跑一次新版 `install.sh` 即自动写入）；
+- 前缀在**服务端注入**到 `index.html`（`<base href="/pulse/">` + `window.__FP_BASE__`），前端产物与路径无关，**切换前缀无需重新构建前端**；
+- 前端开发服务器（`npm --prefix web run dev`）默认按 `/pulse` 访问并代理到 `:8080`，可用 `FP_BASE_PATH` 覆盖。
+
+## 前端路由与深链
+
+Vue 3 + vue-router（HTML5 history 模式，按路由懒加载分包）。Server 已内置 SPA fallback，前缀下任意非静态文件路径都会回退到 `index.html`，无需额外配置。
+
+| 路由（默认前缀 `/pulse`） | 页面 | 可用 Query |
+| :--- | :--- | :--- |
+| `/pulse/nodes` | 节点看板（卡片 / 密集表格） | `layout=table`、`group=<分组名>`、`q=<关键字>` |
+| `/pulse/nodes/:id` | 节点详情与历史曲线 | `range=1h\|6h\|24h\|7d\|30d\|90d`、`mounts=/,/data`（可见挂载点白名单） |
+| `/pulse/alerts` | 告警策略与事件流水 | — |
+| `/pulse/settings` | 保留策略、通知与成员管理 | — |
+
+示例：`http://<SERVER>:8080/pulse/nodes/3?range=7d&mounts=/,/data` 可直接分享给同事复现同一视图；刷新、浏览器前进后退均不丢失状态。
+
+## 账号与分组权限
+
+角色只有两种：`admin`（全部读写 + 成员管理）与 `viewer`（只读）。**Viewer 默认可见全部分组**（升级后行为不变），管理员可在「系统设置 → 成员与权限」（`/pulse/settings?section=users`）里按分组收窄。
+
+| 能力 | 入口 | 接口 |
+| :--- | :--- | :--- |
+| 改自己的用户名 / 密码 | 右上角头像菜单 → **修改密码**（改密码需填原密码，保存后当前登录不掉线） | `PUT /api/users/me` |
+| 重置成员密码 | 成员卡片 → **重置密码**（弹窗输入两次；重置他人会清除其会话，需重新登录） | `PUT /api/users/{id}` `{"password":"..."}` |
+| 切换成员角色 | 成员卡片 → 管理员 / 只读 分段按钮（不能取消自己的管理员角色，避免锁死） | `PUT /api/users/{id}` `{"role":"admin\|viewer"}` |
+| 分组查看授权 | 成员卡片 → 「可查看的分组」多选 chips（`全部` / 各分组 / 全不选 = 看不到节点） | `PUT /api/users/{id}` `{"allow_all_groups":false,"allowed_groups":["海外"]}` |
+
+权限在**服务端强制**，不靠前端隐藏，覆盖：节点列表、节点详情与历史曲线（越权 `403`）、告警事件流水、WebSocket 推送（首帧快照与周期广播均按连接所属用户的授权过滤）。受限账号在 `/pulse/nodes` 顶部会看到一条「按分组授权」提示。
+
+细节说明：
+
+- 授权**对 HTTP 请求立即生效**；已建立的 WS 连接按连接时的身份下发，刷新页面即切换到新范围；
+- 空分组名统一归一为 `默认`，授权列表按分组名精确匹配（自动去重）；
+- Agent Token 仅对 `admin` 下发（`viewer` 拿到的快照不含 token）；
+- 旧库自动迁移：`users` 表新增 `allow_all_groups`（默认 1）与 `allowed_groups`（JSON 数组）两列，无需手工处理。
+
+## 告警通知渠道
+
+告警中心 → 通知通道（`/pulse/alerts?tab=channels`）按渠道卡片分区，**填完直接点「发送测试」，不必先保存**（接口会用输入框里的值覆盖已存配置去试发）；改完要点卡片上的「保存」才会用于真实告警，未保存时卡片上方会显示 `● 有未保存的修改`。
+
+| 渠道 | 获取地址 | 必须注意 |
+| :--- | :--- | :--- |
+| **飞书** | 群设置 → 群机器人 → 添加「自定义机器人」→ 复制 Webhook（`https://open.feishu.cn/open-apis/bot/v2/hook/xxx`） | 安全设置三选一：选**签名校验**→ 必须把密钥填入「签名密钥」（会自动带 `timestamp` + `sign`，否则 19002 / 19021）；选**自定义关键词**→ 关键词请填 `falconPulse`（否则 19024）；选 IP 白名单→ 把服务器公网 IP 加入。限流 100 次/分钟、5 次/秒；请求体 ≤ 20KB。国际版 Lark 域名为 `open.larksuite.com` |
+| **企业微信（群机器人）** | 群聊 → 右上角 → 群机器人（新版叫「消息推送」）→ 添加 → 复制 Webhook（`https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=xxx`） | 无加签，key 即凭证（别泄露）。**20 条/分钟**（超出 `errcode 45009`）；单条文本 ≤ 2048 字节，超长自动截断 |
+| **企业微信（应用消息）** | 管理后台 → 应用与小程序 → 应用 → **自建**：取 `AgentId` + `Secret`；企业 ID（corpid）在「我的企业」页。填四个框：企业 ID / Secret / AgentId / 接收成员 userid（默认 `@all`，多人用 `\|` 分隔） | 走 `gettoken` + `message/send`（与 falcon-cert 里的 `services/sms.go` 同一路径）。两个必踩坑：① 应用详情页的**企业可信 IP** 必须包含服务器公网 IP，否则 `60020`（配完约 1 分钟生效）；② 接收人 userid 必须在应用**可见范围**内，否则 `81013`，或 errcode=0 但带 `invaliduser`（会回显在测试结果里）。access_token 按有效期进程内缓存（提前 5 分钟刷新，40001/40014/42001 自动重取重试），保存设置时会主动清一次缓存 |
+| **通用 Webhook** | 自建 relay / 钉钉等其他机器人 | 报文含 `title` `message` `node_name` `kind` `severity` `created_at`，并带 `msgtype` + `text.content`、`msg_type` + `content.text` 兼容字段；响应体里带 `code` / `errcode` 也会拿来判失败 |
+| **Telegram** | BotFather 取 token；Chat ID 可用 `@userinfobot` 查询（群为 `-100…`） | 服务器需能访问 `api.telegram.org` |
+
+关键实现细节：
+
+- **飞书与企业微信失败时也返回 HTTP 200**，错误藏在响应体里，因此发送后会解析 `code` / `errcode`（飞书新版 `{"code":0,"msg":"success"}`，旧版 `{"StatusCode":0}`），非 0 一律判失败；
+- 失败原因带**中文可操作提示**，例如：`企业微信 45009 — api freq out of limit — 超出频率限制：每个群机器人 20 条/分钟`；
+- 推送失败会作为一条 `NOTIFY`（warning）事件写入「告警中心」（node 列显示 `通知渠道`），不再只落在 `server.log`；同一渠道同一错误码 **10 分钟内只记一次**，避免刷屏；
+- 保存时会自动去除地址 / 密钥的尾部空格（多了空格会导至加签默默失败）。
+
+接口（仅 admin）：`POST /api/notify/test`，body `{"channel":"feishu|wecom|wecom_app|webhook|telegram", …}`；除 `channel` 外均为可选覆盖项（传空字串表示清空）：`url` / `secret`（飞书）、`corp_id` / `corp_secret` / `agent_id` / `to_user`（企业微信应用消息）、`token` / `chat_id`（Telegram），返回 `{"ok":true|false,"code":"60020","detail":"…"}`。只允许 `http` / `https` 地址。
+
+排查顺序建议：先点「发送测试」→ 看 detail 里的错误码 → 再去群里确认机器人安全设置。以前“配了但收不到”基本都卡在飞书的加签 / 关键词上。
+
+## Agent 版本与手动升级
+
+版本号写在仓库根目录的 `VERSION` 文件里（单一来源，`make version` 查看），没走 `git describe`：发版号由你手工控制，不随分支漂。
+`make build` 通过 `-ldflags -X` 把版本号与构建时间注入 Server 和 Agent，Agent 连接时随 `hello` 上报，界面因此能显出每台机器的版本。
+
+| 项目 | 位置 / 命令 |
+| :--- | :--- |
+| 版本来源 | 根目录 `VERSION` 文件（`make version` 查看） |
+| 发布产物 | `make build-agents` → `data/bin/falconpulse-agent-linux-{amd64,arm64}` + `manifest.json` |
+| 版本清单 | `data/bin/manifest.json`（版本号、构建时间、协议版本；sha256 由服务端按磁盘内容实时计算，清单过期也不会校验错） |
+| 查询接口 | `GET {base}/api/agent/releases`（界面据此判断“可升级”） |
+| 下发接口 | `POST {base}/api/nodes/{id}/upgrade`、`POST {base}/api/agent/upgrade-all`（仅 admin） |
+| 节点自查 | `falconpulse-agent -print-version` |
+| 手动回滚 | `falconpulse-agent -rollback` 后用 systemd / 安装命令重启进程 |
+
+升级流程（**一步都不是自动的**）：
+
+1. 看板 / 表格 / 节点详情显示 Agent 版本：已是最新（默认色）/ 落后（橙色，带「升级」按钮）/ `旧版`（不上报版本的早期 Agent）。**判定看版本与构建时间两件事**：版本落后要升；版本号没变、但服务器上的二进制是更新编译的（平时改代码没 bump `VERSION` 就属于这种），也会给出升级按钮（详情页按钮写成「重刷新构建」）。
+2. 点「升级」（单节点）或「升级全部 (N)」（逐个下发、间隔 5 秒，避免所有机器同时拉二进制打爆出口）。服务端只给站内路径 `/downloads/falconpulse-agent-<os>-<arch>`，由 Agent 用自己的 `-server` 基址拼接——内网直连和走反代域名都不会拼错。
+3. Agent 在自己机器上：下载 → 校验 sha256 + 大小 → 同目录 rename 备份 `xxx.bak` → 替换 → 重启（systemd 托管时直接退出等 `Restart=always` 拉起，`nohup` / 前台跑时用 `execve` 自举）。
+4. 服务端等“节点重连后上报的版本 = 目标版本”，5 分钟内确认即成功（成功只落库，不推 IM）；超时则推 IM 并写一条带排查提示的 warning 事件。
+
+失败与安全性：
+
+- 下载中断、大小不符、sha256 不符、架构不符、目录无写权限 → **不覆盖正在运行的二进制**，旧版本继续采集，本次升级判定失败（可在界面重点一次）。
+- 替换失败会把 `.bak` 放回原位，不会出现“机器上没有可执行的 Agent”；磁盘上只保留最近一个备份。
+- 升级期间该节点的离线告警会被抑制（进程必然重启几十秒），不刷群。
+- 不会自动降级：节点上报版本比服务器发布的新时不下发；版本与构建时间完全一致时也不下发。
+- 版本号或构建时间缺一方时宁可什么都不做（直接 `go build` 的产物没注入版本，界面会提示走一键安装命令）。
+- `Makefile` 里的 `BUILD_TIME` 只展开一次，保证同一次 `make build` 产出的二进制与 `manifest.json` 时间戳一致，不会出现“同版本伪落后”。
+- 手动回滚：`sudo /opt/falconpulse/falconpulse-agent -rollback && sudo systemctl restart falconpulse-agent`。
+
+**旧版 Agent 的首次升级仍需重装**：协议版本 2 之前的 Agent 既不上报版本、也不认识 `upgrade` 指令，界面上显示为 `旧版` 且没有升级按钮。这类节点请在机器上重跑一次一键安装命令（节点卡片 / 详情页里可复制命令），之后就能在界面上点升级了。
+
+`data/bin` 可以手动放别人编译的二进制：版本号取 `manifest.json`（没有则退回当前编译版本），sha256 按磁盘内容现算。下载端点 `{base}/downloads/<file>` 是公开的（只有二进制，不含凭据）。
+
+## 环境变量
+
+| 变量 | 默认值 | 说明 |
+| :--- | :--- | :--- |
+| `FP_ADDR` | `:8080` | Server 监听地址 |
+| `FP_DB` | `./data/falconpulse.db` | SQLite 数据库路径 |
+| `FP_BASE_PATH` | `/pulse` | 统一 URL 前缀（UI / API / install.sh / downloads 全部生效）；置空或 `/` 则挂到根路径 |
+| `FP_ADMIN_USER` | `admin` | 初始管理员用户名 |
+| `FP_ADMIN_PASS` | `admin123` | 初始管理员密码 |
+| `FP_BIN_DIR` | `./data/bin` | Agent 二进制下载目录 |
+| `FP_SELF_MONITOR` | `true` | 是否开启服务端内置本机自监控 |
+| `FP_SELF_NAME` | 本机 hostname | 内置自监控节点的默认显示名称 |
+
+## Nginx 反向代理（前缀共存 + WebSocket）
+
+```nginx
+# 关键：proxy_pass 末尾【不带】斜杠，保留 /pulse 前缀原样转发，因此无需任何 rewrite
+location /pulse/ {
+    proxy_pass http://127.0.0.1:8080;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_read_timeout 3600s;
+    proxy_send_timeout 3600s;
+}
+```
+
+> ⚠️ 若把 `proxy_pass` 写成 `http://127.0.0.1:8080/;`（末尾带斜杠），nginx 会剥掉 `/pulse` 前缀，而本版本不回读 `X-Forwarded-Prefix`，会导致 SPA 路由与 API 全部失配。
+>
+> 独占域名 / 子域名时更简单的写法：`FP_BASE_PATH=` 挂到根路径，然后 `location / { proxy_pass http://127.0.0.1:8080; ... }`。

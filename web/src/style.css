@@ -1,0 +1,287 @@
+@import "tailwindcss";
+
+:root {
+  --bg-base: #f8fafc;
+  --bg-grid-color: rgba(15, 23, 42, 0.04);
+  --header-bg: rgba(255, 255, 255, 0.82);
+  --header-border: rgba(226, 232, 240, 0.85);
+
+  /* 毛玻璃主卡片 */
+  --glass-bg: rgba(255, 255, 255, 0.72);
+  --glass-bg-hover: rgba(255, 255, 255, 0.90);
+  --glass-border: rgba(203, 213, 225, 0.6);
+  --glass-border-hover: rgba(14, 165, 233, 0.45);
+  --glass-shadow: 0 10px 25px -5px rgba(15, 23, 42, 0.06), 0 4px 10px -3px rgba(15, 23, 42, 0.03);
+  --glass-shadow-hover: 0 20px 35px -10px rgba(14, 165, 233, 0.12), 0 10px 15px -3px rgba(15, 23, 42, 0.04);
+
+  /* 次级毛玻璃面板 (内嵌磁盘、标签、代码块) */
+  --sub-glass-bg: rgba(241, 245, 249, 0.75);
+  --sub-glass-border: rgba(226, 232, 240, 0.85);
+
+  /* 文字色彩系统 */
+  --text-main: #0f172a;
+  --text-secondary: #334155;
+  --text-muted: #64748b;
+  --text-faint: #94a3b8;
+
+  /* 进度条底槽与交互控件底色 */
+  --track-bg: #e2e8f0;
+  --pill-bg: rgba(241, 245, 249, 0.9);
+  --pill-border: rgba(226, 232, 240, 0.9);
+
+  /* 图表网格 */
+  --chart-grid: #e2e8f0;
+  --chart-tick: #64748b;
+
+  /* 背景点缀（极光光斑 / 网格 / 顶部光晕 / 角落点阵） */
+  --bg-glow-1: rgba(14, 165, 233, 0.16);
+  --bg-glow-2: rgba(99, 102, 241, 0.13);
+  --bg-glow-3: rgba(16, 185, 129, 0.10);
+  --bg-glow-4: rgba(236, 72, 153, 0.08);
+  --bg-spot: rgba(14, 165, 233, 0.12);
+  --bg-dot: rgba(15, 23, 42, 0.10);
+}
+
+html.dark {
+  --bg-base: #07090e;
+  --bg-grid-color: rgba(255, 255, 255, 0.025);
+  --header-bg: rgba(7, 9, 14, 0.82);
+  --header-border: rgba(255, 255, 255, 0.08);
+
+  /* 毛玻璃主卡片 */
+  --glass-bg: rgba(15, 20, 31, 0.62);
+  --glass-bg-hover: rgba(20, 27, 42, 0.78);
+  --glass-border: rgba(255, 255, 255, 0.07);
+  --glass-border-hover: rgba(56, 189, 248, 0.4);
+  --glass-shadow: 0 12px 30px -8px rgba(0, 0, 0, 0.6), 0 4px 10px -2px rgba(0, 0, 0, 0.3);
+  --glass-shadow-hover: 0 20px 40px -10px rgba(14, 165, 233, 0.18), 0 8px 16px -4px rgba(0, 0, 0, 0.4);
+
+  /* 次级毛玻璃面板 */
+  --sub-glass-bg: rgba(10, 13, 21, 0.65);
+  --sub-glass-border: rgba(255, 255, 255, 0.05);
+
+  /* 文字色彩系统 */
+  --text-main: #f8fafc;
+  --text-secondary: #cbd5e1;
+  --text-muted: #94a3b8;
+  --text-faint: #64748b;
+
+  /* 进度条底槽与交互控件底色 */
+  --track-bg: #1e293b;
+  --pill-bg: rgba(15, 20, 31, 0.85);
+  --pill-border: rgba(255, 255, 255, 0.08);
+
+  /* 图表网格 */
+  --chart-grid: #1e293b;
+  --chart-tick: #64748b;
+
+  /* 背景点缀（暗黑下光斑更浓、带青蓝辉光） */
+  --bg-glow-1: rgba(34, 211, 238, 0.20);
+  --bg-glow-2: rgba(129, 140, 248, 0.18);
+  --bg-glow-3: rgba(45, 212, 191, 0.12);
+  --bg-glow-4: rgba(232, 121, 249, 0.12);
+  --bg-spot: rgba(56, 189, 248, 0.18);
+  --bg-dot: rgba(148, 163, 184, 0.16);
+}
+
+body {
+  background-color: var(--bg-base);
+  color: var(--text-main);
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  transition: background-color 0.3s ease, color 0.3s ease;
+}
+
+/* 微网格背景 */
+.bg-grid {
+  background-size: 32px 32px;
+  background-image: 
+    linear-gradient(to right, var(--bg-grid-color) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--bg-grid-color) 1px, transparent 1px);
+}
+
+/* ============================================================
+   背景点缀层（极光光斑 + 网格 + 顶部光晕 + 角落点阵）
+   ============================================================ */
+.fp-bg {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  overflow: hidden;
+  pointer-events: none;
+  background-color: var(--bg-base);
+  transition: background-color 0.3s ease;
+}
+
+/* 网格（顶部清晰、向下渐隐，避免干扰阅读） */
+.fp-bg-grid {
+  position: absolute;
+  inset: -1px;
+  background-size: 34px 34px;
+  background-image:
+    linear-gradient(to right, var(--bg-grid-color) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--bg-grid-color) 1px, transparent 1px);
+  -webkit-mask-image: radial-gradient(ellipse 130% 95% at 50% 0%, #000 45%, transparent 92%);
+  mask-image: radial-gradient(ellipse 130% 95% at 50% 0%, #000 45%, transparent 92%);
+}
+
+/* 顶部中心光晕 */
+.fp-bg-spot {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(900px 420px at 50% -80px, var(--bg-spot), transparent 72%);
+}
+
+/* 极光光斑 */
+.fp-aurora {
+  position: absolute;
+  border-radius: 50%;
+  filter: blur(70px);
+  will-change: transform;
+}
+.fp-aurora-1 {
+  width: 46vw;
+  height: 46vw;
+  left: -12vw;
+  top: -14vh;
+  background: radial-gradient(circle at 32% 32%, var(--bg-glow-1), transparent 70%);
+  animation: fpDrift1 28s ease-in-out infinite alternate;
+}
+.fp-aurora-2 {
+  width: 40vw;
+  height: 40vw;
+  right: -10vw;
+  top: 22vh;
+  background: radial-gradient(circle at 68% 40%, var(--bg-glow-2), transparent 70%);
+  animation: fpDrift2 34s ease-in-out infinite alternate;
+}
+.fp-aurora-3 {
+  width: 44vw;
+  height: 44vw;
+  left: 8vw;
+  bottom: -22vh;
+  background: radial-gradient(circle at 50% 50%, var(--bg-glow-3), transparent 70%);
+  animation: fpDrift3 40s ease-in-out infinite alternate;
+}
+.fp-aurora-4 {
+  width: 26vw;
+  height: 26vw;
+  right: 18vw;
+  bottom: 6vh;
+  background: radial-gradient(circle at 50% 50%, var(--bg-glow-4), transparent 70%);
+  animation: fpDrift2 46s ease-in-out infinite alternate-reverse;
+}
+
+/* 右下角点阵装饰 */
+.fp-bg-dots {
+  position: absolute;
+  right: -30px;
+  bottom: -30px;
+  width: 380px;
+  height: 380px;
+  background-image: radial-gradient(var(--bg-dot) 1.3px, transparent 1.3px);
+  background-size: 18px 18px;
+  -webkit-mask-image: radial-gradient(circle at 100% 100%, #000, transparent 68%);
+  mask-image: radial-gradient(circle at 100% 100%, #000, transparent 68%);
+}
+
+/* 左上角细斜线纹理点缀 */
+.fp-bg-hatch {
+  position: absolute;
+  left: -40px;
+  bottom: -40px;
+  width: 320px;
+  height: 320px;
+  background-image: repeating-linear-gradient(135deg, var(--bg-dot) 0 1px, transparent 1px 9px);
+  -webkit-mask-image: radial-gradient(circle at 0% 100%, #000, transparent 70%);
+  mask-image: radial-gradient(circle at 0% 100%, #000, transparent 70%);
+  opacity: 0.85;
+}
+
+@keyframes fpDrift1 {
+  from { transform: translate3d(0, 0, 0) scale(1); }
+  to   { transform: translate3d(6vw, 4vh, 0) scale(1.12); }
+}
+@keyframes fpDrift2 {
+  from { transform: translate3d(0, 0, 0) scale(1.05); }
+  to   { transform: translate3d(-5vw, -5vh, 0) scale(0.95); }
+}
+@keyframes fpDrift3 {
+  from { transform: translate3d(0, 0, 0) scale(0.96); }
+  to   { transform: translate3d(4vw, -6vh, 0) scale(1.1); }
+}
+
+/* 路由 / 分包加载顶部进度条 */
+.fp-nav-progress {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  z-index: 60;
+  pointer-events: none;
+  background: linear-gradient(90deg, transparent, #22d3ee 35%, #6366f1 65%, transparent);
+  animation: fpNavSweep 1.1s ease-in-out infinite;
+}
+@keyframes fpNavSweep {
+  from { transform: translateX(-100%); }
+  to   { transform: translateX(100%); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fp-aurora { animation: none !important; }
+  .fp-nav-progress { animation: none !important; }
+}
+
+/* 毛玻璃核心卡片 */
+.glass-card {
+  background-color: var(--glass-bg);
+  backdrop-filter: blur(18px) saturate(190%);
+  -webkit-backdrop-filter: blur(18px) saturate(190%);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--glass-shadow);
+  transition: all 0.28s cubic-bezier(0.4, 0, 0.2, 1);
+}
+.glass-card:hover {
+  background-color: var(--glass-bg-hover);
+  border-color: var(--glass-border-hover);
+  box-shadow: var(--glass-shadow-hover);
+}
+
+/* 次级嵌套毛玻璃面板 */
+.glass-sub {
+  background-color: var(--sub-glass-bg);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid var(--sub-glass-border);
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+/* 呼吸灯动画 */
+@keyframes pingSlow {
+  0% { transform: scale(1); opacity: 0.8; }
+  50% { transform: scale(1.8); opacity: 0; }
+  100% { transform: scale(1.8); opacity: 0; }
+}
+.animate-ping-slow {
+  animation: pingSlow 2.5s cubic-bezier(0, 0, 0.2, 1) infinite;
+}
+
+/* 优雅滚动条 */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--text-faint);
+  border-radius: 9999px;
+  opacity: 0.5;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--text-muted);
+}

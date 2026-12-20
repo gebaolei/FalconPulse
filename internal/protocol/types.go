@@ -1,0 +1,144 @@
+package protocol
+
+// ProtocolVersion Server 与 Agent 的协议版本：
+//
+//	1 = 只有 hello / metrics（不上报版本，也听不懂下行指令）
+//	2 = hello 带自身版本，且支持服务端下发 upgrade 手动升级指令
+//
+// 旧版 Agent 不会带 proto 字段（服务端收到 0），按“旧版”处理而不是断连，
+// 避免升级服务端就把现有 Agent 锁死在外面。
+const ProtocolVersion = 2
+
+// MessageType 定义 Server 与 Agent 之间 WebSocket 消息类型
+type MessageType string
+
+const (
+	MsgHello   MessageType = "hello"   // Agent 连接建立时上报静态信息
+	MsgMetrics MessageType = "metrics" // Agent 每 2s 上报动态指标
+	MsgConfig  MessageType = "config"  // Server 下发运行时配置（如公网 IP 探测开关）
+	MsgUpgrade MessageType = "upgrade" // Server 下发手动升级指令（用户在界面上点击触发）
+)
+
+// DiskMount 单块挂载磁盘的容量信息
+type DiskMount struct {
+	Mount   string  `json:"mount"`
+	Device  string  `json:"device"`
+	FSType  string  `json:"fs_type"`
+	UsedGB  float64 `json:"used_gb"`
+	TotalGB float64 `json:"total_gb"`
+	Pct     float64 `json:"pct"`
+}
+
+// HostInfo 节点静态主机信息
+type HostInfo struct {
+	Hostname   string      `json:"hostname"`
+	OS         string      `json:"os"`
+	Platform   string      `json:"platform"`
+	Kernel     string      `json:"kernel"`
+	Arch       string      `json:"arch"`
+	CPUModel   string      `json:"cpu_model"`
+	CPUCores   int         `json:"cpu_cores"`
+	MemTotalGB float64     `json:"mem_total_gb"`
+	PrivateIP  string      `json:"private_ip"`
+	PublicIP   string      `json:"public_ip"`
+	Disks      []DiskMount `json:"disks"`
+
+	// Agent 自身构建信息（hello 时写入；旧版 Agent 为空，界面显示为“旧版”）
+	AgentVersion   string `json:"agent_version,omitempty"`
+	AgentBuildTime string `json:"agent_build_time,omitempty"`
+	AgentArch      string `json:"agent_arch,omitempty"`     // 形如 linux/amd64
+	AgentProtocol  int    `json:"agent_protocol,omitempty"` // 0 表示旧版未上报
+}
+
+// Metrics 节点实时动态指标
+type Metrics struct {
+	Timestamp int64       `json:"ts"`
+	CPUPct    float64     `json:"cpu_pct"`
+	Load1     float64     `json:"load1"`
+	Load5     float64     `json:"load5"`
+	Load15    float64     `json:"load15"`
+	MemPct    float64     `json:"mem_pct"`
+	MemUsedGB float64     `json:"mem_used_gb"`
+	SwapPct   float64     `json:"swap_pct"`
+	NetUpBPS  float64     `json:"net_up_bps"`
+	NetDnBPS  float64     `json:"net_dn_bps"`
+	NetTxTot  uint64      `json:"net_tx_tot"`
+	NetRxTot  uint64      `json:"net_rx_tot"`
+	UptimeSec uint64      `json:"uptime_sec"`
+	Disks     []DiskMount `json:"disks"`
+}
+
+// Envelope WebSocket 传输信封
+type Envelope struct {
+	Type    MessageType `json:"type"`
+	Proto   int         `json:"proto,omitempty"` // Agent 声明的协议版本，旧版不带
+	Host    *HostInfo   `json:"host,omitempty"`
+	Metrics *Metrics    `json:"metrics,omitempty"`
+	Upgrade *UpgradeCmd `json:"upgrade,omitempty"` // 服务端 → Agent：手动升级指令
+}
+
+// UpgradeCmd 手动升级指令。服务端故意只给不带统一前缀的站内路径，
+// Agent 用自己的 -server 基址解析，这样“内网直连”和“走反代域名”两种部署都不会拼错。
+type UpgradeCmd struct {
+	Version string `json:"version"`
+	Arch    string `json:"arch"`   // linux/amd64，Agent 会核对与本机是否一致
+	Path    string `json:"path"`   // 例如 /downloads/falconpulse-agent-linux-amd64
+	SHA256  string `json:"sha256"` // 服务端实时计算，防弱网截断与中间人换包
+	Size    int64  `json:"size"`
+}
+
+// HistoryPoint 历史趋势图数据点
+type HistoryPoint struct {
+	Timestamp  int64              `json:"ts"`
+	CPUPct     float64            `json:"cpu_pct"`
+	MemPct     float64            `json:"mem_pct"`
+	Load1      float64            `json:"load1"`
+	NetUpBPS   float64            `json:"net_up_bps"`
+	NetDnBPS   float64            `json:"net_dn_bps"`
+	DiskMax    float64            `json:"disk_max_pct"`
+	DiskMounts map[string]float64 `json:"disk_mounts,omitempty"`
+}
+
+// NodeStatus 节点状态枚举
+type NodeStatus string
+
+const (
+	StatusOnline   NodeStatus = "online"
+	StatusUnstable NodeStatus = "unstable" // 断线但尚未超过离线宽限期
+	StatusOffline  NodeStatus = "offline"
+)
+
+// NodeSnapshot 面向前端展示的节点完整实时快照
+type NodeSnapshot struct {
+	ID        int64      `json:"id"`
+	Name      string     `json:"name"`
+	GroupName string     `json:"group_name"`
+	Status    NodeStatus `json:"status"`
+	LastSeen  int64      `json:"last_seen"`
+	PrivateIP string     `json:"private_ip"`
+	PublicIP  string     `json:"public_ip"`
+	RTTMs     int64      `json:"rtt_ms"`
+	Host      *HostInfo  `json:"host,omitempty"`
+	Metrics   *Metrics   `json:"metrics,omitempty"`
+	Token     string     `json:"token,omitempty"` // 仅 Admin 查看/生成安装命令时返回
+}
+
+// SystemSettings 系统全局可配置项
+type SystemSettings struct {
+	OfflineGraceSec int    `json:"offline_grace_sec"` // 离线告警默认宽限期（秒），默认 60
+	RawRetainDays   int    `json:"raw_retain_days"`   // 30s 原始表保留天数，默认 7
+	AggRetainDays   int    `json:"agg_retain_days"`   // 5m 聚合表保留天数，默认 90
+	WebhookURL      string `json:"webhook_url"`       // 通用 Webhook 地址（自建 / 其他系统）
+	FeishuWebhook   string `json:"feishu_webhook"`    // 飞书自定义机器人 Webhook
+	FeishuSecret    string `json:"feishu_secret"`     // 飞书安全设置「签名校验」密钥，未开启加签则留空
+	WecomWebhook    string `json:"wecom_webhook"`     // 企业微信群机器人 Webhook（key 在 URL 里）
+
+	// 企业微信自建应用消息（参考 cgi-bin/gettoken + cgi-bin/message/send）
+	WecomAppCorpID     string `json:"wecom_app_corp_id"`     // 企业 ID（我的企业页面查看）
+	WecomAppCorpSecret string `json:"wecom_app_corp_secret"` // 自建应用 Secret
+	WecomAppAgentID    string `json:"wecom_app_agent_id"`    // 自建应用 AgentId（数字）
+	WecomAppToUser     string `json:"wecom_app_to_user"`     // 接收成员 userid，多个用 | 分隔；@all 表示全员
+	TGBotToken         string `json:"tg_bot_token"`          // Telegram Bot Token（可选）
+	TGChatID           string `json:"tg_chat_id"`            // Telegram Chat ID（可选）
+	PublicIPProbe      bool   `json:"public_ip_probe"`       // 纯内网兜底公网 IP 探测开关
+}

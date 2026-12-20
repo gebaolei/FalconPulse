@@ -1,0 +1,23 @@
+# Go 构建产物（make build 会重新生成）
+/bin/
+
+# 前端构建输出（被 //go:embed all:dist 内嵌，先 npm --prefix web run build 再 go build）
+/cmd/server/dist/
+/web/dist/
+
+# 前端依赖
+node_modules/
+
+# 运行时数据：SQLite 库与 WAL、下发用的 Agent 二进制与 manifest
+/data/
+
+# 日志
+*.log
+
+# 本地工具与临时脚手架
+/.unipi/
+/tmp_wscat/
+/tmp_cleanup/
+
+# 编辑器与系统
+.DS_Store
