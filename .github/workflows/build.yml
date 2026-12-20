@@ -45,16 +45,17 @@ jobs:
             exit 1
           fi
 
-      - name: go vet 与单元测试（含 -race）
-        run: |
-          go vet ./...
-          go test -race -count=1 ./...
-
+      # 必须先构前端：cmd/server 里是 //go:embed all:dist，没有 dist 时 Go 侧连编译都过不了
       - name: 前端 SFC 检查与构建
         run: |
           npm --prefix web ci
           npm --prefix web run check
           npm --prefix web run build
+
+      - name: go vet 与单元测试（含 -race）
+        run: |
+          go vet ./...
+          go test -race -count=1 ./...
 
       - name: 产出发布产物（make dist）
         run: make dist
