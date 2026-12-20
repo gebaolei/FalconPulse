@@ -3,6 +3,7 @@
 面向团队（~10 台服务器规模）的轻量级服务器探针工具。**Go + Vue 3 + SQLite（WAL）**，单二进制交付，零外部数据库依赖。
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![build](https://github.com/gebaolei/FalconPulse/actions/workflows/build.yml/badge.svg)](https://github.com/gebaolei/FalconPulse/actions/workflows/build.yml)
 
 ## 核心特性
 
@@ -20,6 +21,7 @@
 - **极简团队权限**：`admin`（增删节点、规则、系统设置、成员管理）与 `viewer`（只读查看，可再按**分组粒度**限定可见节点）；账号支持自助改用户名/密码，管理员可重置成员密码。
 - **一键安装 Agent**：后台添加节点后生成 `curl ... | sudo bash -s -- <TOKEN>` 安装命令。
 - **Agent 版本管理与一键升级**：看板 / 表格 / 详情页直接显示每台机器的 Agent 版本与构建时间，版本落后会出现「升级」按钮（也可「升级全部」）。**升级完全手动**——服务端不自动升级也不自动回滚，点了才下发；Agent 自己下载、校验 sha256、备份 `.bak`、原子替换并重启，结果写入告警中心。
+- **开箱即用的构建与发版**：GitHub Actions 跑格式检查 / `-race` 测试 / 前端构建，并直接拿产物二进制起服务做冒烟测试；推 `v*` tag 自动发布 Linux amd64 / arm64 的 Server 与 Agent 二进制（附 `manifest.json` 与 `sha256sums.txt`，直接扔进 `data/bin/` 就能用界面升级）。
 - **页面结构**（与 `prototype.html` 对齐）：
   - **告警中心** `/pulse/alerts`：4 项 KPI（近 24h 严重 / 预警、启用规则、已接入通道）+ 三个子标签，`?tab=events|rules|channels` 可直接分享链接；
   - **系统设置** `/pulse/settings`：左侧分组导航「存储与保留 / 采集与网络 / 成员与权限 / 系统信息」，`?section=` 深链；告警规则与通知通道已上到告警中心，本页只留基础设施配置。
@@ -198,6 +200,8 @@ location /pulse/ {
 
 ## 持续集成与发版（GitHub Actions）
 
+预编译二进制：<https://github.com/gebaolei/FalconPulse/releases>（Linux amd64 / arm64，`make dist` 同一套产物）。
+
 `.github/workflows/build.yml` 干两件事：
 
 | 触发 | 做什么 |
@@ -217,6 +221,8 @@ git tag v0.6.0 && git push origin main --tags
 - 版本号以 tag 为准（workflow 会传 `make dist VERSION=<tag>`）；tag 带 `-rc1` 这类后缀时自动标成预发布。
 - Release 里的 `manifest.json` 与两个 Agent 二进制直接放进 Server 的 `data/bin/`，界面就会出现「升级」按钮（见上面「Agent 版本与手动升级」）。
 - 只用官方 action（checkout / setup-go / setup-node / upload-artifact）加 Runner 自带的 `gh`，不引入第三方发布 action。
+- **tag 上的运行只用 tag 那个提交里的 `build.yml`**。刚改完 workflow 就重推 tag 是不够的，得让 tag 指向改完的提交：`git tag -f -a v0.6.0 && git push origin --delete v0.6.0 && git push origin v0.6.0`。
+- Go 步骤必须在前端构建之后：`cmd/server` 里是 `//go:embed all:dist`，没有 `cmd/server/dist` 时 `go build` / `go vet` / `go test` 会直接报 `pattern all:dist: no matching files found`（workflow 里已按这个顺序排，本地同理：先 `make web`，或者直接 `make build` / `make dist`）。
 - 本地想要同样的产物：`make dist`（或 `make dist VERSION=0.6.0 BUILD_TIME=2026-01-01T00:00:00Z`）。
 
 ## 开源协议
