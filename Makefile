@@ -37,7 +37,7 @@ dist: web
 	mkdir -p dist data/bin
 	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="$(LDFLAGS)" -o dist/falconpulse-server-linux-amd64 ./cmd/server
 	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="$(LDFLAGS)" -o dist/falconpulse-server-linux-arm64 ./cmd/server
-	$(MAKE) build-agents
+	$(MAKE) build-agents BUILD_TIME="$(BUILD_TIME)"
 	cp data/bin/falconpulse-agent-linux-amd64 data/bin/falconpulse-agent-linux-arm64 data/bin/manifest.json dist/
 	cd dist && rm -f sha256sums.txt && sha256sum falconpulse-server-linux-* falconpulse-agent-linux-* manifest.json > sha256sums.txt
 

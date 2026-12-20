@@ -2,7 +2,7 @@ import { computed, ref, watch } from 'vue'
 import { api } from './api'
 import { wsURL } from './base'
 import { copyToClipboard } from './clipboard'
-import { agentVersionMeta, diskPalette as DISK_SERIES_COLORS, parseBuildTime } from './display'
+import { agentVersionMeta, diskPalette as DISK_SERIES_COLORS, isLocalNode, parseBuildTime } from './display'
 import type {
   AgentRelease,
   AlertEvent,
@@ -322,9 +322,11 @@ export function isUpgrading(nodeId: number) {
   return !!upgradingNodes.value[nodeId]
 }
 
-/** 需要升级的节点：版本落后（或同版本但服务器上是新构建）且服务器上有对应架构的二进制 */
+/** 需要升级的节点：版本落后（或同版本但服务器上是新构建）且服务器上有对应架构的二进制；本机自监控节点不算 */
 export const upgradeableNodes = computed(() =>
-  nodes.value.filter((n) => agentVersionMeta(n, agentRelease.value).upgradeable && !isUpgrading(n.id))
+  nodes.value.filter(
+    (n) => !isLocalNode(n) && agentVersionMeta(n, agentRelease.value).upgradeable && !isUpgrading(n.id)
+  )
 )
 
 export const upgradeableCount = computed(() => upgradeableNodes.value.length)
