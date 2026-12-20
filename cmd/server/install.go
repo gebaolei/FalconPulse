@@ -47,9 +47,9 @@ TMP_VOUT="/tmp/fp-agent-out.$$"
 SOURCE="${FP_SOURCE:-auto}"
 # 自己的 fork 换仓库名：FP_GH_REPO=you/Repo
 GH_REPO="${FP_GH_REPO:-gebaolei/FalconPulse}"
-# GitHub 单次尝试的总时长上限（秒）。境内机器到 GitHub 常常只有几十 KB/s，
-# 而自己服务器是 MB 级 —— 超时就直接换，不要为了「看起来高级」的源多等几分钟。
-GH_MAX_TIME="${FP_GH_MAX_TIME:-180}"
+# GitHub 单次尝试的总时长上限（秒）。境内机器到 GitHub 常常只有几十 KB/s 甚至卡死，
+# 而自己服务器是 MB/s 级 —— 配合上面的低速熔断，一般十几秒就换路径，不会干等。
+GH_MAX_TIME="${FP_GH_MAX_TIME:-120}"
 # FP_DRY=1：只解析来源 + 下载校验，不写 /opt、不动 systemd
 DRY="${FP_DRY:-0}"
 AGENT_FROM=""
@@ -89,9 +89,11 @@ download() {
   done
 }
 
-# 探一个小文件（版本号、校验清单）。拿不到就返回非 0，绝不卡住安装
+# 探一个小文件（版本号、校验清单）。拿不到就返回非 0，绝不卡住安装。
+# 实测国内机器：github.com 本身一两秒就有响应，raw.githubusercontent.com 却常常
+# TCP/TLS 直接卡死 —— 所以 connect 只给 4s、总时长 6s，探不着就赶紧换路径。
 fetch_small() {
-  curl -fsSL --connect-timeout 5 --max-time 8 --retry 1 "$1" -o "$2" 2>/dev/null
+  curl -fsSL --connect-timeout 4 --max-time 6 "$1" -o "$2" 2>/dev/null
 }
 
 # GitHub 上的最新版本号：优先 Release 资产里的 VERSION（和二进制同源，不会错位），
@@ -125,11 +127,14 @@ try_github() {
     echo "v${GH_VER} 的校验清单里没有 ${file}，改用服务端"
     return 1
   fi
-  echo "先试 GitHub Release：v${GH_VER} 的 ${file}（单次限时 ${GH_MAX_TIME}s）..."
+  echo "先试 GitHub Release：v${GH_VER} 的 ${file}（限时 ${GH_MAX_TIME}s，低于 30KB/s 持续 8s 就放弃）..."
   : > "$TMP_PATH"
-  if ! curl -fSL --connect-timeout 10 --retry 1 --retry-delay 2 --max-time "$GH_MAX_TIME" \
+  # 实测国内机器拿到 302 之后会卡在 objects.githubusercontent.com 上（0 字节）。光靠
+  # --max-time 要干满时限，再叠 --retry 就是六七分钟；--speed-limit/--speed-time
+  # 让它在十几秒内认输、回落服务端。重试只留给服务端那条路径（那边才有续传的意义）。
+  if ! curl -fSL --connect-timeout 8 --retry 0 --speed-limit 30000 --speed-time 8 --max-time "$GH_MAX_TIME" \
        "https://github.com/${GH_REPO}/releases/download/v${GH_VER}/${file}" -o "$TMP_PATH"; then
-    echo "GitHub 拉不通或太慢（超过 ${GH_MAX_TIME}s），改用服务端..."
+    echo "GitHub 拉不通或太慢（低于 30KB/s 或超过 ${GH_MAX_TIME}s），改用服务端..."
     return 1
   fi
   if command -v sha256sum >/dev/null 2>&1; then

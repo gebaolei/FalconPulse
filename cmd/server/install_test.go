@@ -66,8 +66,13 @@ func TestInstallScriptGitHubSourceLadder(t *testing.T) {
 		// 校验清单与哈希比对
 		"/sha256sums.txt",
 		`sha256sum "$TMP_PATH"`,
-		// GitHub 单次尝试限时，超时换服务端（境内机器 GitHub 未必更快）
+		// GitHub 单次尝试限时 + 低速熔断（境内机器 GitHub 未必更快，302 后卡死时别干等）
 		`--max-time "$GH_MAX_TIME"`,
+		"--speed-limit 30000",
+		"--speed-time 8",
+		"--retry 0",
+		// 探测小请求预算要短：raw.githubusercontent 在国内经常直接卡死
+		"--connect-timeout 4 --max-time 6",
 		// 版本号必须和清单一致，防止 VERSION 领先于 Release 时装错包
 		`"$reported" != "$GH_VER"`,
 		// 钉死 github 时不许静默回落

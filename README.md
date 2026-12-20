@@ -62,7 +62,7 @@ curl -fsSL http://<SERVER>:8080/pulse/install.sh | sudo bash -s -- <NODE_TOKEN>
 > 4. 默认 `auto` —— **先探 GitHub 上的版本号**（Release 资产 `VERSION`，没有就读仓库 `main` 分支的 `VERSION`），拉到对应 Release 的 `sha256sums.txt` 比对哈希，装完前还会 `-print-version` 确认版本号一致、二进制跑得起来；任何一环不对（不通 / 太慢 / 哈希不一致 / 版本对不上）就换自己服务器兜底。
 >
 > 两个坑注意：
-> - **境内机器 GitHub 未必更快**，所以 GitHub 只给一次限时尝试（`FP_GH_MAX_TIME`，默认 180s），超时立刻换服务端，不会为了「源看起来更正规」多等几分钟；
+> - **境内机器 GitHub 未必更快，甚至根本不通**。在国内机器上实测：`github.com` 一两秒就有响应，但 `raw.githubusercontent.com` 的 TCP/TLS 直接卡死，Release 大文件拿到 `302` 之后卡在 `objects.githubusercontent.com` 上 0 字节；而自家服务器是 MB/s 级。所以 GitHub 这一趟带**低速熔断**：低于 30KB/s 持续 8s、或总时长超过 `FP_GH_MAX_TIME`（默认 120s）立刻认输换服务端，且不重试（重试只留给服务端那条有断点续传的路径）。实测国内机器上整个 GitHub 试探只多花 **6 秒**就落到服务端；改动前只有 `--max-time` 180s + `--retry 1`，同一台机器要干等 **360 秒**；
 > - **`main` 的 `VERSION` 可能领先于已发布的 Release**（比如 VERSION 提交先合、tag 还没打），这时 `releases/download/v<新版本>/...` 会 404 —— 脚本拿不到 `sha256sums.txt` 就自动回落服务端，不会装错包。`make dist` 会把 `VERSION` 一起当 Release 资产发（内容取构建时的版本号，不读文件，避免 tag 覆盖 VERSION 时错位），所以新版本起走的是「和二进制同源的 VERSION」。
 >
 > 脚本环境变量一览（都是 `sudo FP_XXX=... bash` 这样传）：
@@ -72,10 +72,10 @@ curl -fsSL http://<SERVER>:8080/pulse/install.sh | sudo bash -s -- <NODE_TOKEN>
 > | `FP_AGENT_URL` | 空 | 钉死下载地址（镜像 / 内网分发），优先级最高 |
 > | `FP_SOURCE` | `auto` | `auto` / `server` / `github` |
 > | `FP_GH_REPO` | `gebaolei/FalconPulse` | GitHub 来源的仓库，fork 后改成自己的 |
-> | `FP_GH_MAX_TIME` | `180` | GitHub 单次尝试总时长上限（秒），超时换服务端 |
+> | `FP_GH_MAX_TIME` | `120` | GitHub 单次尝试总时长上限（秒）；另有「低于 30KB/s 持续 8s 就放弃」的低速熔断 |
 > | `FP_DRY` | `0` | `1` 时只解析来源 + 下载校验，不写 `/opt/falconpulse`、不动 systemd，先验一把很好用 |
 >
-> 弱网兜底也都在：失败重试 6 次 + `Range` 断点续传（实测下载端点返回 `206`✓）+ 连续 60s 低于 2KB/s 就断开重来；GitHub 这条路径整体限时，服务端那条路径才有断点续传（压缩流上的 `Range` 偏移不可靠，所以两边都不带 `--compressed`）。
+> 探测版本号只发两个小请求（`connect` 4s / 总 6s），探不着就当 GitHub 没戏；服务端路径的弱网兜底也都在：失败重试 6 次 + `Range` 断点续传（实测下载端点返回 `206`✓）+ 连续 60s 低于 2KB/s 就断开重来；GitHub 这条路径整体限时，服务端那条路径才有断点续传（压缩流上的 `Range` 偏移不可靠，所以两边都不带 `--compressed`）。
 >
 > ```bash
 > # 境外机器：默认就会先走 GitHub，一般什么都不用加
