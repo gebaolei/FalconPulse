@@ -291,6 +291,7 @@ func (s *Store) migrate() error {
 		"tg_bot_token":          "",
 		"tg_chat_id":            "",
 		"public_ip_probe":       "true",
+		"public_ip_source":      "",
 	}
 	for k, v := range defaults {
 		_, _ = s.db.Exec(`INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)`, k, v)
@@ -1010,6 +1011,8 @@ func (s *Store) GetSettings() (protocol.SystemSettings, error) {
 			out.TGChatID = v
 		case "public_ip_probe":
 			out.PublicIPProbe = v != "false"
+		case "public_ip_source":
+			out.PublicIPSource = strings.TrimSpace(v)
 		}
 	}
 	return out, nil
@@ -1054,6 +1057,7 @@ func (s *Store) SaveSettings(cfg protocol.SystemSettings) error {
 		"tg_bot_token":          cfg.TGBotToken,
 		"tg_chat_id":            cfg.TGChatID,
 		"public_ip_probe":       strconv.FormatBool(cfg.PublicIPProbe),
+		"public_ip_source":      strings.TrimSpace(cfg.PublicIPSource),
 	}
 	for k, v := range pairs {
 		if _, err := s.db.Exec(`INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`, k, v); err != nil {

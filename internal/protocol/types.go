@@ -141,4 +141,5 @@ type SystemSettings struct {
 	TGBotToken         string `json:"tg_bot_token"`          // Telegram Bot Token（可选）
 	TGChatID           string `json:"tg_chat_id"`            // Telegram Chat ID（可选）
 	PublicIPProbe      bool   `json:"public_ip_probe"`       // 纯内网兜底公网 IP 探测开关
+	PublicIPSource     string `json:"public_ip_source"`      // 公网 IP 探测地址；留空 = 按内置候选列表逐个试（改动重启生效）
 }

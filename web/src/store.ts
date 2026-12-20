@@ -253,7 +253,8 @@ export const settings = ref<SystemSettings>({
   wecom_app_to_user: '@all',
   tg_bot_token: '',
   tg_chat_id: '',
-  public_ip_probe: true
+  public_ip_probe: true,
+  public_ip_source: ''
 })
 
 // 最近一次从服务端读到 / 保存成功的快照，用来判断“有改动还没保存”

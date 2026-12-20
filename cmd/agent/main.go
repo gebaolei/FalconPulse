@@ -34,7 +34,8 @@ func main() {
 	serverURL := flag.String("server", envOrDefault("FP_SERVER", "ws://127.0.0.1:8080"), "falconPulse server base URL (http(s):// or ws(s)://)")
 	token := flag.String("token", envOrDefault("FP_TOKEN", ""), "node authentication token")
 	interval := flag.Duration("interval", 2*time.Second, "metrics report interval")
-	probePubIP := flag.Bool("probe-public-ip", envOrDefault("FP_PROBE_PUBLIC_IP", "true") == "true", "probe public IP via ipify as fallback")
+	probePubIP := flag.Bool("probe-public-ip", envOrDefault("FP_PROBE_PUBLIC_IP", "true") == "true", "enable public IP probing")
+	publicIPURL := flag.String("public-ip-url", envOrDefault("FP_PUBLIC_IP_URL", ""), "public IP probe URL; empty means try the built-in source list (ipify / icanhazip / ipinfo / ipip) in order")
 	rollback := flag.Bool("rollback", false, "用升级备份 (.bak) 恢复上一个版本的 Agent 后退出")
 	printVersion := flag.Bool("print-version", false, "打印 Agent 版本信息后退出")
 	flag.Parse()
@@ -72,7 +73,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	col := collector.New(*probePubIP)
+	col := collector.New(*probePubIP, *publicIPURL)
 	// 预热一次网络计数器，让首条上报的速率更准确
 	_ = col.Collect(ctx)
 

@@ -280,6 +280,12 @@ const groupOn = (u: User, g: string) => !u.allow_all_groups && (u.allowed_groups
               </label>
             </div>
 
+            <div class="border-t pt-5" style="border-color: var(--header-border);">
+              <label class="block text-sm font-semibold" style="color: var(--text-main);">公网 IP 探测地址（可选）</label>
+              <input v-model="settings.public_ip_source" :disabled="!isAdmin" type="text" placeholder="留空即用内置候选：api.ipify.org → ipv4.icanhazip.com → ipinfo.io/ip → myip.ipip.net" class="glass-sub mt-2 w-full rounded-xl px-3.5 py-2.5 font-mono text-[11px] outline-none" style="color: var(--text-main);" />
+              <p class="pt-1 text-[11px]" style="color: var(--text-muted);">候选源按顺序逐个试，谁先返回合法公网地址就用谁 —— 国内机器上常见的情况是 api.ipify.org 连不通，会自动落到后面的源。填了则优先试你填的地址（比如内网自建的 <span class="font-mono">/ip</span> 服务）。响应里混着中文说明也能识别，私网 / 回环 / 链路本地地址会被拒掉。成功后缓存 6 小时，全部失败则 10 分钟内不再重试（不会每 2 秒白打一轮）。<span class="font-semibold">这一项与上面的开关都要重启服务才生效。</span></p>
+            </div>
+
             <div class="grid grid-cols-1 gap-3 border-t pt-5 sm:grid-cols-2" style="border-color: var(--header-border);">
               <div v-for="f in collectorFacts" :key="f.label" class="glass-sub rounded-xl p-3.5 space-y-1">
                 <span class="text-[11px]" style="color: var(--text-faint);">{{ f.label }}</span>

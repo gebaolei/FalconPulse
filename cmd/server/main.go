@@ -1091,7 +1091,7 @@ func (s *Server) startSelfMonitor(ctx context.Context, name string) {
 		return
 	}
 	cfg, _ := s.store.GetSettings()
-	col := collector.New(cfg.PublicIPProbe)
+	col := collector.New(cfg.PublicIPProbe, cfg.PublicIPSource)
 	_ = col.Collect(ctx) // 预热网络速率计数器
 
 	hi := buildinfo.Stamp(col.HostInfo(ctx))

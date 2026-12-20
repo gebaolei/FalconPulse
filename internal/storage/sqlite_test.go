@@ -254,6 +254,7 @@ func TestSettingsNotifyChannelsRoundTrip(t *testing.T) {
 		TGBotToken:      " 123:abc ",
 		TGChatID:        " -1001 ",
 		PublicIPProbe:   false,
+		PublicIPSource:  "  https://ip.internal.example.com/ip  ",
 	}
 	if err := st.SaveSettings(in); err != nil {
 		t.Fatalf("save settings: %v", err)
@@ -279,6 +280,7 @@ func TestSettingsNotifyChannelsRoundTrip(t *testing.T) {
 		TGBotToken:     "123:abc",
 		TGChatID:       "-1001",
 		PublicIPProbe:  false,
+		PublicIPSource: "https://ip.internal.example.com/ip",
 	}
 	if got != want {
 		t.Fatalf("settings round trip mismatch:\n got %+v\nwant %+v", got, want)
@@ -313,6 +315,15 @@ func TestSettingsNotifyChannelsRoundTrip(t *testing.T) {
 		t.Fatalf("企业微信应用字段未正确保存: %+v", got)
 	}
 	// 接收人改回空 → 回到全员
+	// 探测地址清空后应写回空串（空 = 改用内置候选列表）
+	in.PublicIPSource = ""
+	if err := st.SaveSettings(in); err != nil {
+		t.Fatalf("clear public ip source: %v", err)
+	}
+	if got, err = st.GetSettings(); err != nil || got.PublicIPSource != "" {
+		t.Fatalf("public ip source should be clearable: %+v err=%v", got, err)
+	}
+
 	in.WecomAppToUser = "  "
 	if err := st.SaveSettings(in); err != nil {
 		t.Fatalf("save again: %v", err)

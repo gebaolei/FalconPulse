@@ -175,6 +175,16 @@ Vue 3 + vue-router（HTML5 history 模式，按路由懒加载分包）。Server
 | `FP_BIN_DIR` | `./data/bin` | Agent 二进制下载目录 |
 | `FP_SELF_MONITOR` | `true` | 是否开启服务端内置本机自监控 |
 | `FP_SELF_NAME` | 本机 hostname | 内置自监控节点的默认显示名称 |
+| `FP_PUBLIC_IP_URL` | 空 | **Agent** 专用：公网 IP 探测地址，留空则按内置候选列表逐个试（对应 `-public-ip-url`） |
+
+## 公网 IP 探测（可选）
+
+节点的公网 IP 优先取反向代理透传的真实 IP（`CF-Connecting-IP` / `X-Real-IP` / `X-Forwarded-For`）；取不到时才会低频外呼探测（成功后缓存 6 小时）。
+
+- **候选源按顺序逐个试**：`api.ipify.org` → `ipv4.icanhazip.com` → `ipinfo.io/ip` → `myip.ipip.net`，谁先返回合法地址就用谁。国内机器上 `api.ipify.org` 经常直接连不通，会自动落到后面的源，**不用配置**。
+- 想用自己的服务：系统设置 → 采集与网络（`/pulse/settings?section=network`）里的「公网 IP 探测地址」，填了排第一（比如内网自建的 `http://10.0.0.5/ip`）；旁边的开关可以彻底关闭外呼。**这两项都要重启服务才生效。** Agent 侧对应 `-public-ip-url` / `FP_PUBLIC_IP_URL` 与 `-probe-public-ip=false`。
+- 只认公网单播地址：响应里的私网 / 回环 / 链路本地地址会被拒掉（内网里某些源会回 `10.x`）；`当前 IP：1.2.3.4 来自：…` 这类混排文本也能识别。
+- 成本控制：单源 2.5s、整轮 7s 封顶；全部失败时不会每个采集周期重试，10 分钟后才再试一轮（否则会变成每 2 秒白打一次外网）。
 
 ## Nginx 反向代理（前缀共存 + WebSocket）
 
@@ -243,4 +253,4 @@ npm --prefix web ls --depth=0   # 前端依赖与版本
 ```
 
 数据与隐私：本工具不向外部上报任何指标。只有三处主动出网——通知推送（你配的飞书 / 企业微信 / Telegram）、
-可选的公网 IP 探测（ipify，可在系统设置里关掉）、Agent 升级时从你自己服务器下载二进制。
+可选的公网 IP 探测（内置四个候选源逐个试，全不通会自动换；可在系统设置里关掉或换成自己的地址）、Agent 升级时从你自己服务器下载二进制。

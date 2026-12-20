@@ -2,10 +2,12 @@ package collector
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"math"
 	"net"
 	"net/http"
+	"regexp"
 	"runtime"
 	"sort"
 	"strings"
@@ -23,16 +25,73 @@ import (
 
 // Collector 负责跨平台采集服务器静态信息与动态指标
 type Collector struct {
-	prevNetTime time.Time
-	prevTx      uint64
-	prevRx      uint64
-	cachedPubIP string
-	pubIPTime   time.Time
-	probePubIP  bool
+	prevNetTime  time.Time
+	prevTx       uint64
+	prevRx       uint64
+	cachedPubIP  string
+	pubIPTime    time.Time
+	pubIPTriedAt time.Time
+	probePubIP   bool
+	pubIPSource  string // 自定义探测地址，空则用内置候选列表
 }
 
-func New(probePubIP bool) *Collector {
-	return &Collector{probePubIP: probePubIP}
+func New(probePubIP bool, pubIPSource string) *Collector {
+	return &Collector{probePubIP: probePubIP, pubIPSource: strings.TrimSpace(pubIPSource)}
+}
+
+// 公网 IP 探测候选源，按顺序试，先返回合法公网地址的胜出。
+// 国内机器上 api.ipify.org 经常直接连不通，所以列表里必须留一个国内可达的源。
+var defaultPublicIPSources = []string{
+	"https://api.ipify.org",
+	"https://ipv4.icanhazip.com",
+	"https://ipinfo.io/ip",
+	"https://myip.ipip.net",
+}
+
+const (
+	publicIPProbeInterval = 6 * time.Hour           // 探测成功后的缓存时长
+	publicIPRetryAfter    = 10 * time.Minute        // 全部失败后的重试间隔，避免每个采集周期白打一轮
+	publicIPSourceTimeout = 2500 * time.Millisecond // 单个源的预算
+	publicIPProbeBudget   = 7 * time.Second         // 整轮预算，弱网下也不会把采集循环拖死
+)
+
+// 部分源返回的是「当前 IP：1.2.3.4 来自：…」这类混合文本，先粗抠再交给 net.ParseIP 严格校
+var ipv4Re = regexp.MustCompile(`\d{1,3}(?:\.\d{1,3}){3}`)
+
+// publicIPSources 把自定义地址排到最前（填了就优先用自己的，比如内网自建 IP 服务）
+func publicIPSources(custom string) []string {
+	out := make([]string, 0, len(defaultPublicIPSources)+1)
+	seen := make(map[string]bool, len(defaultPublicIPSources)+1)
+	add := func(u string) {
+		u = strings.TrimSpace(u)
+		if u == "" || seen[u] {
+			return
+		}
+		seen[u] = true
+		out = append(out, u)
+	}
+	add(custom)
+	for _, u := range defaultPublicIPSources {
+		add(u)
+	}
+	return out
+}
+
+// extractPublicIP 从响应体里取第一个合法公网地址；拒绝私网 / 回环 / 链路本地地址，
+// 否则在内网里某些源会把 192.168.x.x 当成“公网 IP”填回来。
+func extractPublicIP(body []byte) string {
+	for _, m := range ipv4Re.FindAll(body, 8) {
+		if ip := net.ParseIP(string(m)); ip != nil && ip.IsGlobalUnicast() && !ip.IsPrivate() {
+			return ip.String()
+		}
+	}
+	// 纯 IPv6 源：整个响应体就是一个地址
+	if s := strings.TrimSpace(string(body)); len(s) <= 64 {
+		if ip := net.ParseIP(s); ip != nil && ip.IsGlobalUnicast() && !ip.IsPrivate() {
+			return ip.String()
+		}
+	}
+	return ""
 }
 
 func round1(v float64) float64 {
@@ -261,33 +320,60 @@ func getPrivateIP() string {
 	return fallback
 }
 
-// getPublicIP 低频（每 6 小时）可选探测公网 IP
+// getPublicIP 低频（默认 6 小时）可选探测公网 IP：候选源逐个试，命中即缓存。
+// 全部失败时静默返回旧值 —— 探测不该影响采集主循环，跨境机器上常常一个源都不通。
 func (c *Collector) getPublicIP(ctx context.Context) string {
 	if !c.probePubIP {
 		return ""
 	}
-	if c.cachedPubIP != "" && time.Since(c.pubIPTime) < 6*time.Hour {
+	if c.cachedPubIP != "" && time.Since(c.pubIPTime) < publicIPProbeInterval {
 		return c.cachedPubIP
 	}
-	reqCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	// 一次都没探通时也不能每个采集周期都重试，否则会变成每 2s 白打一轮
+	if c.cachedPubIP == "" && !c.pubIPTriedAt.IsZero() && time.Since(c.pubIPTriedAt) < publicIPRetryAfter {
+		return ""
+	}
+	c.pubIPTriedAt = time.Now()
+
+	ctx, cancel := context.WithTimeout(ctx, publicIPProbeBudget)
 	defer cancel()
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, "https://api.ipify.org", nil)
+	for _, u := range publicIPSources(c.pubIPSource) {
+		reqCtx, cancelReq := context.WithTimeout(ctx, publicIPSourceTimeout)
+		ip, err := fetchPublicIP(reqCtx, u)
+		cancelReq()
+		if err == nil && ip != "" {
+			c.cachedPubIP = ip
+			c.pubIPTime = time.Now()
+			return c.cachedPubIP
+		}
+		if ctx.Err() != nil {
+			break // 整轮预算用完了，不再试后面的源
+		}
+	}
+	return c.cachedPubIP
+}
+
+// fetchPublicIP 单次探测；256 字节足够装下一个地址和源站自带的一行说明文字
+func fetchPublicIP(ctx context.Context, url string) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return c.cachedPubIP
+		return "", err
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return c.cachedPubIP
+		return "", err
 	}
 	defer resp.Body.Close()
-	b, err := io.ReadAll(io.LimitReader(resp.Body, 64))
+	if resp.StatusCode >= 300 {
+		return "", fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	b, err := io.ReadAll(io.LimitReader(resp.Body, 256))
 	if err != nil {
-		return c.cachedPubIP
+		return "", err
 	}
-	ipStr := strings.TrimSpace(string(b))
-	if net.ParseIP(ipStr) != nil {
-		c.cachedPubIP = ipStr
-		c.pubIPTime = time.Now()
+	ip := extractPublicIP(b)
+	if ip == "" {
+		return "", fmt.Errorf("响应里没有合法公网地址: %q", strings.TrimSpace(string(b)))
 	}
-	return c.cachedPubIP
+	return ip, nil
 }
