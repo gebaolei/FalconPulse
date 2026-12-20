@@ -196,6 +196,29 @@ location /pulse/ {
 >
 > 独占域名 / 子域名时更简单的写法：`FP_BASE_PATH=` 挂到根路径，然后 `location / { proxy_pass http://127.0.0.1:8080; ... }`。
 
+## 持续集成与发版（GitHub Actions）
+
+`.github/workflows/build.yml` 干两件事：
+
+| 触发 | 做什么 |
+| :--- | :--- |
+| push 到 `main` / 提 PR | gofmt 检查 → `go vet` → `go test -race ./...` → 前端 `check` + `build` → `make dist` → 校验 sha256 → **冒烟：直接拿产物二进制起服务**，验证内置 UI / `install.sh` / releases 接口都在；产物作为 Artifacts 保留 7 天 |
+| 推 `v*` tag | 上面全跑一遍后，用 tag 里的版本号重新构建，并自动创建 GitHub Release：`falconpulse-server-linux-{amd64,arm64}`、`falconpulse-agent-linux-{amd64,arm64}`、`manifest.json`、`sha256sums.txt` |
+
+发版只有两步：
+
+```bash
+# 1. 版本号写进 VERSION 并提交（tag 与文件不一致时，Action 会在运行摘要里提醒）
+echo 0.6.0 > VERSION && git commit -am "chore: v0.6.0"
+# 2. 打 tag 推送 → Actions 自动构建并发布
+git tag v0.6.0 && git push origin main --tags
+```
+
+- 版本号以 tag 为准（workflow 会传 `make dist VERSION=<tag>`）；tag 带 `-rc1` 这类后缀时自动标成预发布。
+- Release 里的 `manifest.json` 与两个 Agent 二进制直接放进 Server 的 `data/bin/`，界面就会出现「升级」按钮（见上面「Agent 版本与手动升级」）。
+- 只用官方 action（checkout / setup-go / setup-node / upload-artifact）加 Runner 自带的 `gh`，不引入第三方发布 action。
+- 本地想要同样的产物：`make dist`（或 `make dist VERSION=0.6.0 BUILD_TIME=2026-01-01T00:00:00Z`）。
+
 ## 开源协议
 
 [MIT](LICENSE) —— 随便用、随便改、可以闭源商用，保留版权声明即可。

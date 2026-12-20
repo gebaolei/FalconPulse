@@ -1,0 +1,197 @@
+name: build
+
+# push / PR：跑格式检查、测试、前端构建与产物构建
+# 推 v* tag：额外发布 GitHub Release（server + agent 双架构 + manifest + sha256sums）
+on:
+  push:
+    branches: [main]
+    tags:
+      - 'v*'
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  # PR 上的重复提交直接取消；main 与 tag 上的让它跑完
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  ci:
+    name: 构建与测试
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: gofmt 检查
+        run: |
+          unformatted="$(gofmt -l cmd internal)"
+          if [ -n "$unformatted" ]; then
+            echo "这些文件没格式化，提交前先跑 gofmt -w cmd internal :"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: go vet 与单元测试（含 -race）
+        run: |
+          go vet ./...
+          go test -race -count=1 ./...
+
+      - name: 前端 SFC 检查与构建
+        run: |
+          npm --prefix web ci
+          npm --prefix web run check
+          npm --prefix web run build
+
+      - name: 产出发布产物（make dist）
+        run: make dist
+
+      - name: 校验 sha256sums
+        run: |
+          cd dist
+          sha256sum -c sha256sums.txt
+          ls -l
+
+      # 二进制里内嵌了前端、还带注入的版本号，不跑一次不知道有没有坏
+      - name: 冒烟测试：内置 UI、安装脚本、版本注入
+        run: |
+          echo "Agent 版本注入："
+          ./dist/falconpulse-agent-linux-amd64 -print-version
+          ./dist/falconpulse-server-linux-amd64 -addr 127.0.0.1:18080 -db /tmp/fp-smoke/falconpulse.db &
+          server_pid=$!
+          trap 'kill $server_pid 2>/dev/null || true' EXIT
+          ok=""
+          for _ in $(seq 1 20); do
+            if curl -sf http://127.0.0.1:18080/pulse/ -o /tmp/fp-index.html; then ok=1; break; fi
+            sleep 1
+          done
+          if [ -z "$ok" ]; then echo "内置 UI 没起来"; exit 1; fi
+          echo "UI 正常，index.html $(wc -c < /tmp/fp-index.html) 字节"
+          curl -sf http://127.0.0.1:18080/pulse/install.sh -o /dev/null && echo "install.sh 正常"
+          # releases 接口需要登录，未登录 401 即证明路由已挂上
+          code="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/pulse/api/agent/releases)"
+          echo "GET /api/agent/releases -> $code（未登录 401 为正常）"
+          case "$code" in 200 | 401) ;; *) exit 1 ;; esac
+
+      - name: 上传 Artifacts（非 tag 构建，7 天过期）
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: falconpulse-${{ github.sha }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    name: 发布 Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: ci
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: 解析版本号（tag 去掉 v 前缀）
+        run: |
+          tag="$GITHUB_REF_NAME"
+          case "$tag" in
+            v[0-9]*) ;;
+            *) echo "tag 命名应为 vX.Y.Z（或 vX.Y.Z-rc1），当前：$tag"; exit 1 ;;
+          esac
+          echo "SEMVER=${tag#v}" >> "$GITHUB_ENV"
+          filever="$(tr -d ' \n' < VERSION)"
+          if [ "${tag#v}" != "$filever" ]; then
+            printf '> ⚠️ tag 是 `%s`，但 VERSION 文件里是 `%s`；本次以 tag 为准，记得把 VERSION 文件补上。\n' "$tag" "$filever" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: 构建发布产物
+        run: |
+          npm --prefix web ci
+          make dist VERSION="$SEMVER" BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          cd dist
+          sha256sum -c sha256sums.txt
+          ls -l
+          ./falconpulse-agent-linux-amd64 -print-version
+
+      - name: 创建 Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          notes="$(sed "s#__VER__|$SEMVER|g" <<'EOF'
+          全部 `CGO_ENABLED=0` 静态编译，不依赖 glibc 版本，扔到机器上 `chmod +x` 就能跑。
+
+          ## 跑 Server（单二进制，已内嵌前端）
+
+          ```bash
+          chmod +x falconpulse-server-linux-amd64
+          ./falconpulse-server-linux-amd64 -addr :8080 -db ./data/falconpulse.db
+          # 首次启动默认账号 admin / admin123
+          # 界面 http://<服务器>:8080/pulse/
+          ```
+
+          ## 接入 Agent
+
+          后台「添加节点」拿到 token，在被监控机器上执行：
+
+          ```bash
+          curl -fsSL http://<服务器>:8080/pulse/install.sh | sudo bash -s -- <TOKEN>
+          ```
+
+          ## 打开「界面一键升级 Agent」
+
+          把下面三个文件放进 Server 的 `data/bin/`（文件名别改）：
+
+          ```text
+          falconpulse-agent-linux-amd64
+          falconpulse-agent-linux-arm64
+          manifest.json
+          ```
+
+          节点上报的版本或构建时间比这里的旧，界面上就会出现「升级」按钮。
+          升级完全手动：不点就不下发，Agent 自己下载、校验 sha256、备份 `.bak` 再替换重启。
+
+          ## 校验
+
+          ```bash
+          sha256sum -c sha256sums.txt
+          ```
+          EOF
+          )"
+          flags="--title v$SEMVER --verify-tag"
+          case "$SEMVER" in
+            *-*) flags="$flags --prerelease" ;;
+          esac
+          # shellcheck disable=SC2086
+          gh release create "v$SEMVER" dist/* $flags --notes "$notes"
+
+      - name: 把资产链接写进任务摘要
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "## v$SEMVER 资产" >> "$GITHUB_STEP_SUMMARY"
+          gh release view "v$SEMVER" --json assets -q '.assets[] | "- [\(.name)](\(.url)) — \(.size) 字节"' >> "$GITHUB_STEP_SUMMARY"

@@ -1,4 +1,4 @@
-.PHONY: web server agent build-agents build version clean
+.PHONY: web server agent build-agents build dist version clean
 
 # 版本号来源：仓库根目录 VERSION 文件（不用 git describe：发版号手工控制，go run 时为 dev）
 VERSION := $(shell cat VERSION 2>/dev/null | tr -d ' \n')
@@ -31,5 +31,15 @@ build-agents:
 
 build: server agent build-agents
 
+# 发版产物：server 与 agent 的 linux amd64/arm64 + Agent 清单 + sha256，全部进 dist/
+# CI 与本地发版用同一条命令：make dist VERSION=0.5.0 BUILD_TIME=2026-12-20T02:00:00Z
+dist: web
+	mkdir -p dist data/bin
+	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="$(LDFLAGS)" -o dist/falconpulse-server-linux-amd64 ./cmd/server
+	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="$(LDFLAGS)" -o dist/falconpulse-server-linux-arm64 ./cmd/server
+	$(MAKE) build-agents
+	cp data/bin/falconpulse-agent-linux-amd64 data/bin/falconpulse-agent-linux-arm64 data/bin/manifest.json dist/
+	cd dist && rm -f sha256sums.txt && sha256sum falconpulse-server-linux-* falconpulse-agent-linux-* manifest.json > sha256sums.txt
+
 clean:
-	rm -rf bin cmd/server/dist
+	rm -rf bin cmd/server/dist dist
