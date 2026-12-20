@@ -115,6 +115,8 @@ export interface SystemSettings {
   wecom_app_to_user: string
   tg_bot_token: string
   tg_chat_id: string
+  notify_rich_text: boolean
+  notify_panel_url: string
   public_ip_probe: boolean
   public_ip_source: string
 }

@@ -168,6 +168,7 @@ func (e *Engine) notify(ev storage.AlertEvent) {
 		Body:      ev.Message,
 		Text:      fmt.Sprintf("%s\n%s\n时间: %s", title, ev.Message, time.Unix(ev.CreatedAt, 0).Format("2006-01-02 15:04:05")),
 		NodeName:  ev.NodeName,
+		NodeID:    ev.NodeID, // 有 id 才能在富文本消息里拼出详情页链接
 		Kind:      ev.Kind,
 		Severity:  ev.Severity,
 		CreatedAt: ev.CreatedAt,

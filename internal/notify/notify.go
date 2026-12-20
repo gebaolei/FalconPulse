@@ -37,6 +37,9 @@ const (
 // maxWecomTextBytes 企业微信 text.content 上限 2048 字节，留出余量避免踩边界
 const maxWecomTextBytes = 1800
 
+// maxWecomMarkdownBytes 企业微信应用消息 markdown.content 同样限 2048 字节（群机器人是 4096）
+const maxWecomMarkdownBytes = 1900
+
 // 对外 API 域名（单测可把 Config 里的 *APIBase 指向本地假服务）
 const (
 	defaultWecomAPIBase    = "https://qyapi.weixin.qq.com"
@@ -59,6 +62,12 @@ type Config struct {
 	TGBotToken string
 	TGChatID   string
 
+	// 富文本排版：企业微信应用消息走 markdown、飞书走富文本 post、Telegram 走 HTML。
+	// 关掉就全部退回纯文本（微信端/微工作台看不到 markdown 的团队可以关）。
+	RichText bool
+	// PanelURL 面板外链前缀（如 https://example.com/pulse），非空时消息末尾带可点链接
+	PanelURL string
+
 	WecomAPIBase    string // 默认 https://qyapi.weixin.qq.com
 	TelegramAPIBase string // 默认 https://api.telegram.org
 }
@@ -74,6 +83,7 @@ func withDefaults(cfg Config) Config {
 	if cfg.WecomAppToUser == "" {
 		cfg.WecomAppToUser = "@all"
 	}
+	cfg.PanelURL = strings.TrimRight(strings.TrimSpace(cfg.PanelURL), "/")
 	return cfg
 }
 
@@ -90,6 +100,8 @@ func FromSettings(s protocol.SystemSettings) Config {
 		WebhookURL:         strings.TrimSpace(s.WebhookURL),
 		TGBotToken:         strings.TrimSpace(s.TGBotToken),
 		TGChatID:           strings.TrimSpace(s.TGChatID),
+		RichText:           s.NotifyRichText,
+		PanelURL:           strings.TrimSpace(s.NotifyPanelURL),
 	}
 }
 
@@ -127,6 +139,7 @@ type Message struct {
 	Text      string `json:"text"`
 	Body      string `json:"body"`
 	NodeName  string `json:"node_name,omitempty"`
+	NodeID    int64  `json:"node_id,omitempty"` // 有节点就能拼出详情页链接
 	Kind      string `json:"kind,omitempty"`
 	Severity  string `json:"severity,omitempty"`
 	CreatedAt int64  `json:"created_at,omitempty"`
@@ -168,19 +181,19 @@ func (s *Sender) SendAll(ctx context.Context, msg Message) []Result {
 	return results
 }
 
-// Send 向指定渠道发送一条纯文本告警
+// Send 向指定渠道发送告警；富文本失败会自动退回纯文本
 func (s *Sender) Send(ctx context.Context, channel string, msg Message) Result {
 	switch channel {
 	case ChannelFeishu:
-		return s.sendFeishu(ctx, msg.Text)
+		return s.sendFeishu(ctx, msg)
 	case ChannelWecom:
 		return s.sendWecom(ctx, msg.Text)
 	case ChannelWecomApp:
-		return s.sendWecomApp(ctx, msg.Text)
+		return s.sendWecomApp(ctx, msg)
 	case ChannelWebhook:
 		return s.sendWebhook(ctx, msg)
 	case ChannelTelegram:
-		return s.sendTelegram(ctx, msg.Text)
+		return s.sendTelegram(ctx, msg)
 	default:
 		return Result{Channel: channel, Detail: "未知渠道：" + channel}
 	}
@@ -193,16 +206,41 @@ func FeishuSign(timestamp, secret string) string {
 	return base64.StdEncoding.EncodeToString(mac.Sum(nil))
 }
 
-func (s *Sender) sendFeishu(ctx context.Context, text string) Result {
-	res := Result{Channel: ChannelFeishu}
+// shouldFallback 只有拿到平台业务错误码时才退回纯文本重发；
+// 传输层错误（超时、连接断）可能已经送达，重发会造成重复告警。
+func shouldFallback(res Result) bool { return !res.OK && res.Code != "" }
+
+// fallbackNote 组合富文本与纯文本两次尝试的结果说明
+func fallbackNote(rich, plain Result) string {
+	if plain.OK {
+		return fmt.Sprintf("已送达（富文本被拒 %s，已退回纯文本）", rich.Code)
+	}
+	return fmt.Sprintf("%s（富文本也失败 %s：%s）", plain.Detail, rich.Code, rich.Detail)
+}
+
+func feishuTextPayload(text string) map[string]any {
+	return map[string]any{"msg_type": "text", "content": map[string]string{"text": text}}
+}
+
+// sendFeishu 富文本用 post（title + 多行 text + 链接）；被平台拒绝时退回 text
+func (s *Sender) sendFeishu(ctx context.Context, msg Message) Result {
 	if s.cfg.FeishuWebhook == "" {
-		res.Detail = "未配置飞书 Webhook"
-		return res
+		return Result{Channel: ChannelFeishu, Detail: "未配置飞书 Webhook"}
 	}
-	payload := map[string]any{
-		"msg_type": "text",
-		"content":  map[string]string{"text": text},
+	if s.cfg.RichText {
+		rich := s.postFeishu(ctx, feishuPost(s.cfg, msg))
+		if rich.OK || !shouldFallback(rich) {
+			return rich
+		}
+		plain := s.postFeishu(ctx, feishuTextPayload(msg.Text))
+		plain.Detail = fallbackNote(rich, plain)
+		return plain
 	}
+	return s.postFeishu(ctx, feishuTextPayload(msg.Text))
+}
+
+func (s *Sender) postFeishu(ctx context.Context, payload map[string]any) Result {
+	res := Result{Channel: ChannelFeishu}
 	if s.cfg.FeishuSecret != "" {
 		ts := strconv.FormatInt(time.Now().Unix(), 10)
 		payload["timestamp"] = ts
@@ -338,27 +376,43 @@ func (s *Sender) wecomAccessToken(ctx context.Context, force bool) (string, erro
 	return token, nil
 }
 
-func (s *Sender) sendWecomApp(ctx context.Context, text string) Result {
-	res := Result{Channel: ChannelWecomApp}
+// sendWecomApp 富文本走 markdown 引用块（微信端/微工作台不渲染 markdown，可用开关退回纯文本）
+func (s *Sender) sendWecomApp(ctx context.Context, msg Message) Result {
 	if !s.cfg.Enabled(ChannelWecomApp) {
-		res.Detail = "未配置企业微信应用消息（企业 ID / 应用 Secret / AgentId 缺一不可）"
-		return res
+		return Result{Channel: ChannelWecomApp, Detail: "未配置企业微信应用消息（企业 ID / 应用 Secret / AgentId 缺一不可）"}
 	}
 	agentID, err := strconv.ParseInt(s.cfg.WecomAppAgentID, 10, 64)
 	if err != nil {
-		res.Detail = fmt.Sprintf("AgentId 必须是数字，当前为 %q", s.cfg.WecomAppAgentID)
-		return res
+		return Result{Channel: ChannelWecomApp, Detail: fmt.Sprintf("AgentId 必须是数字，当前为 %q", s.cfg.WecomAppAgentID)}
 	}
 	toUser := s.cfg.WecomAppToUser
 	if toUser == "" {
 		toUser = "@all"
 	}
-	payload := map[string]any{
-		"touser":  toUser,
-		"msgtype": "text",
-		"agentid": agentID,
-		"text":    map[string]string{"content": truncateUTF8(text, maxWecomTextBytes)},
+	if s.cfg.RichText {
+		rich := s.postWecomApp(ctx, agentID, toUser, wecomMarkdownPayload(wecomMarkdown(s.cfg, msg, maxWecomMarkdownBytes)))
+		if rich.OK || !shouldFallback(rich) {
+			return rich
+		}
+		plain := s.postWecomApp(ctx, agentID, toUser, wecomAppTextPayload(msg.Text, maxWecomTextBytes))
+		plain.Detail = fallbackNote(rich, plain)
+		return plain
 	}
+	return s.postWecomApp(ctx, agentID, toUser, wecomAppTextPayload(msg.Text, maxWecomTextBytes))
+}
+
+func wecomAppTextPayload(text string, limit int) map[string]any {
+	return map[string]any{"msgtype": "text", "text": map[string]string{"content": truncateUTF8(text, limit)}}
+}
+
+func wecomMarkdownPayload(md string) map[string]any {
+	return map[string]any{"msgtype": "markdown", "markdown": map[string]string{"content": md}}
+}
+
+func (s *Sender) postWecomApp(ctx context.Context, agentID int64, toUser string, payload map[string]any) Result {
+	res := Result{Channel: ChannelWecomApp}
+	payload["touser"] = toUser
+	payload["agentid"] = agentID
 
 	post := func(force bool) (map[string]any, int, error) {
 		token, err := s.wecomAccessToken(ctx, force)
@@ -434,16 +488,33 @@ func (s *Sender) sendWebhook(ctx context.Context, msg Message) Result {
 	return res
 }
 
-func (s *Sender) sendTelegram(ctx context.Context, text string) Result {
-	res := Result{Channel: ChannelTelegram}
+// sendTelegram 富文本用 HTML（只需转义三个字符，MarkdownV2 转义太多容易错）；
+// 排版被平台拒（bad entities）时退回纯文本。
+func (s *Sender) sendTelegram(ctx context.Context, msg Message) Result {
 	if s.cfg.TGBotToken == "" || s.cfg.TGChatID == "" {
-		res.Detail = "未配置 Telegram Bot Token / Chat ID"
-		return res
+		return Result{Channel: ChannelTelegram, Detail: "未配置 Telegram Bot Token / Chat ID"}
 	}
+	if s.cfg.RichText {
+		rich := s.postTelegram(ctx, telegramHTML(s.cfg, msg), "HTML")
+		if rich.OK || !shouldFallback(rich) {
+			return rich
+		}
+		plain := s.postTelegram(ctx, msg.Text, "")
+		plain.Detail = fallbackNote(rich, plain)
+		return plain
+	}
+	return s.postTelegram(ctx, msg.Text, "")
+}
+
+func (s *Sender) postTelegram(ctx context.Context, text, parseMode string) Result {
+	res := Result{Channel: ChannelTelegram}
 	endpoint := fmt.Sprintf("%s/bot%s/sendMessage", strings.TrimRight(s.cfg.TelegramAPIBase, "/"), s.cfg.TGBotToken)
 	form := url.Values{}
 	form.Set("chat_id", s.cfg.TGChatID)
 	form.Set("text", text)
+	if parseMode != "" {
+		form.Set("parse_mode", parseMode)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
 	if err != nil {
 		res.Detail = "请求构造失败：" + err.Error()

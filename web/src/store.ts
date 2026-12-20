@@ -254,7 +254,9 @@ export const settings = ref<SystemSettings>({
   tg_bot_token: '',
   tg_chat_id: '',
   public_ip_probe: true,
-  public_ip_source: ''
+  public_ip_source: '',
+  notify_rich_text: true,
+  notify_panel_url: ''
 })
 
 // 最近一次从服务端读到 / 保存成功的快照，用来判断“有改动还没保存”
@@ -575,25 +577,28 @@ export const notifyTesting = ref('')
 export const notifyResults = ref<Partial<Record<NotifyChannel, { ok: boolean; detail: string }>>>({})
 
 // 根据输入框当前值组装测试参数（后端会用它覆盖已保存配置，所以不必先保存）
-function notifyTestBody(channel: NotifyChannel): Record<string, string> {
+function notifyTestBody(channel: NotifyChannel): Record<string, string | boolean> {
   const s = settings.value
+  // 排版相关参数对所有通道生效：测出来的就是真实告警的样子
+  const style = { rich_text: s.notify_rich_text, panel_url: s.notify_panel_url.trim() }
   switch (channel) {
     case 'feishu':
-      return { channel, url: s.feishu_webhook.trim(), secret: s.feishu_secret.trim() }
+      return { channel, ...style, url: s.feishu_webhook.trim(), secret: s.feishu_secret.trim() }
     case 'wecom':
-      return { channel, url: s.wecom_webhook.trim() }
+      return { channel, ...style, url: s.wecom_webhook.trim() }
     case 'wecom_app':
       return {
         channel,
+        ...style,
         corp_id: s.wecom_app_corp_id.trim(),
         corp_secret: s.wecom_app_corp_secret.trim(),
         agent_id: s.wecom_app_agent_id.trim(),
         to_user: s.wecom_app_to_user.trim()
       }
     case 'webhook':
-      return { channel, url: s.webhook_url.trim() }
+      return { channel, ...style, url: s.webhook_url.trim() }
     default:
-      return { channel, token: s.tg_bot_token.trim(), chat_id: s.tg_chat_id.trim() }
+      return { channel, ...style, token: s.tg_bot_token.trim(), chat_id: s.tg_chat_id.trim() }
   }
 }
 

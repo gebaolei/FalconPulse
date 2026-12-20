@@ -140,6 +140,8 @@ type SystemSettings struct {
 	WecomAppToUser     string `json:"wecom_app_to_user"`     // 接收成员 userid，多个用 | 分隔；@all 表示全员
 	TGBotToken         string `json:"tg_bot_token"`          // Telegram Bot Token（可选）
 	TGChatID           string `json:"tg_chat_id"`            // Telegram Chat ID（可选）
+	NotifyRichText     bool   `json:"notify_rich_text"`      // 富文本排版：企微应用消息 markdown / 飞书 post / Telegram HTML（企微群机器人固定纯文本，要 @ 人）
+	NotifyPanelURL     string `json:"notify_panel_url"`      // 面板外链前缀，非空时消息末尾带「打开监控面板」链接
 	PublicIPProbe      bool   `json:"public_ip_probe"`       // 纯内网兜底公网 IP 探测开关
 	PublicIPSource     string `json:"public_ip_source"`      // 公网 IP 探测地址；留空 = 按内置候选列表逐个试（改动重启生效）
 }

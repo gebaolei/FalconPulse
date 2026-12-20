@@ -241,6 +241,18 @@ func TestSettingsNotifyChannelsRoundTrip(t *testing.T) {
 	}
 	defer st.Close()
 
+	// 富文本默认开启、面板外链默认空（老库升级上来只多两行 settings，不应该把通知退化成纯文本）
+	defaults, derr := st.GetSettings()
+	if derr != nil {
+		t.Fatalf("defaults: %v", derr)
+	}
+	if !defaults.NotifyRichText {
+		t.Fatal("notify_rich_text 应默认为 true")
+	}
+	if defaults.NotifyPanelURL != "" {
+		t.Fatalf("面板外链默认应为空，实际 %q", defaults.NotifyPanelURL)
+	}
+
 	in := protocol.SystemSettings{
 		OfflineGraceSec: 45,
 		RawRetainDays:   3,
@@ -322,6 +334,28 @@ func TestSettingsNotifyChannelsRoundTrip(t *testing.T) {
 	}
 	if got, err = st.GetSettings(); err != nil || got.PublicIPSource != "" {
 		t.Fatalf("public ip source should be clearable: %+v err=%v", got, err)
+	}
+
+	// 富文本开关与面板外链要能存/读；尾部斜杠应被归一化（否则拼出 //nodes/1）
+	in.NotifyRichText = true
+	in.NotifyPanelURL = "http://panel.local/pulse//"
+	if err := st.SaveSettings(in); err != nil {
+		t.Fatalf("save rich text settings: %v", err)
+	}
+	if got, err = st.GetSettings(); err != nil {
+		t.Fatalf("get rich text settings: %v", err)
+	}
+	if !got.NotifyRichText || got.NotifyPanelURL != "http://panel.local/pulse" {
+		t.Fatalf("富文本/外链回读不一致: %+v", got)
+	}
+
+	in.NotifyRichText = false
+	in.NotifyPanelURL = " "
+	if err := st.SaveSettings(in); err != nil {
+		t.Fatalf("clear rich text settings: %v", err)
+	}
+	if got, err = st.GetSettings(); err != nil || got.NotifyRichText || got.NotifyPanelURL != "" {
+		t.Fatalf("富文本应可关闭、外链应可清空: %+v err=%v", got, err)
 	}
 
 	in.WecomAppToUser = "  "

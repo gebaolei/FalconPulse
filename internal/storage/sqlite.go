@@ -288,6 +288,8 @@ func (s *Store) migrate() error {
 		"wecom_app_corp_secret": "",
 		"wecom_app_agent_id":    "",
 		"wecom_app_to_user":     "@all",
+		"notify_rich_text":      "true",
+		"notify_panel_url":      "",
 		"tg_bot_token":          "",
 		"tg_chat_id":            "",
 		"public_ip_probe":       "true",
@@ -1009,6 +1011,11 @@ func (s *Store) GetSettings() (protocol.SystemSettings, error) {
 			out.TGBotToken = v
 		case "tg_chat_id":
 			out.TGChatID = v
+		case "notify_rich_text":
+			out.NotifyRichText = v == "true" || v == "1"
+		case "notify_panel_url":
+			// 多余的尾部斜杠会拼出 //nodes/1，入库前归一化
+			out.NotifyPanelURL = strings.TrimRight(strings.TrimSpace(v), "/")
 		case "public_ip_probe":
 			out.PublicIPProbe = v != "false"
 		case "public_ip_source":
@@ -1042,6 +1049,7 @@ func (s *Store) SaveSettings(cfg protocol.SystemSettings) error {
 	}
 	cfg.TGBotToken = strings.TrimSpace(cfg.TGBotToken)
 	cfg.TGChatID = strings.TrimSpace(cfg.TGChatID)
+	cfg.NotifyPanelURL = strings.TrimRight(strings.TrimSpace(cfg.NotifyPanelURL), "/")
 	pairs := map[string]string{
 		"offline_grace_sec":     strconv.Itoa(cfg.OfflineGraceSec),
 		"raw_retain_days":       strconv.Itoa(cfg.RawRetainDays),
@@ -1058,6 +1066,8 @@ func (s *Store) SaveSettings(cfg protocol.SystemSettings) error {
 		"tg_chat_id":            cfg.TGChatID,
 		"public_ip_probe":       strconv.FormatBool(cfg.PublicIPProbe),
 		"public_ip_source":      strings.TrimSpace(cfg.PublicIPSource),
+		"notify_rich_text":      strconv.FormatBool(cfg.NotifyRichText),
+		"notify_panel_url":      cfg.NotifyPanelURL,
 	}
 	for k, v := range pairs {
 		if _, err := s.db.Exec(`INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`, k, v); err != nil {

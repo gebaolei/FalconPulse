@@ -3,6 +3,7 @@ package notify
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -10,7 +11,9 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"falconpulse/internal/protocol"
 )
@@ -499,3 +502,318 @@ func TestWecomAppEnabledRequiresAllThree(t *testing.T) {
 		t.Fatalf("缺 AgentId 不应启用，且不影响群机器人渠道")
 	}
 }
+
+// ---------- 富文本排版（企微 markdown / 飞书 post / Telegram HTML）与退回纯文本 ----------
+
+func richSampleMessage() Message {
+	return Message{
+		Title:     "[falconPulse][disk] 官网",
+		Body:      "磁盘 /data 使用率 93.7% 超过阈值 90%（连续 3 次）",
+		Text:      "[falconPulse][disk] 官网\n磁盘 /data 使用率 93.7% 超过阈值 90%（连续 3 次）",
+		NodeName:  "官网",
+		NodeID:    7,
+		Kind:      "disk",
+		Severity:  "critical",
+		CreatedAt: 1766200000,
+	}
+}
+
+func richTestConfig(base string) Config {
+	return Config{
+		WecomAppCorpID:     "wx1234567890abcdef",
+		WecomAppCorpSecret: "secret",
+		WecomAppAgentID:    "1000008",
+		WecomAPIBase:       base,
+		RichText:           true,
+		PanelURL:           "http://panel.local/pulse/",
+	}
+}
+
+func TestWecomAppSendsMarkdownWithPanelLink(t *testing.T) {
+	var calls []map[string]any
+	mux := http.NewServeMux()
+	mux.HandleFunc("/cgi-bin/gettoken", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"errcode": 0, "access_token": "t", "expires_in": 7200})
+	})
+	mux.HandleFunc("/cgi-bin/message/send", func(w http.ResponseWriter, r *http.Request) {
+		var req map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		calls = append(calls, req)
+		_ = json.NewEncoder(w).Encode(map[string]any{"errcode": 0})
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	res := NewWithClient(richTestConfig(srv.URL), &http.Client{Timeout: 2 * time.Second}).
+		Send(context.Background(), ChannelWecomApp, richSampleMessage())
+	if !res.OK {
+		t.Fatalf("send result: %+v", res)
+	}
+	if len(calls) != 1 {
+		t.Fatalf("calls = %d, want 1", len(calls))
+	}
+	req := calls[0]
+	if req["msgtype"] != "markdown" {
+		t.Fatalf("msgtype = %v, want markdown", req["msgtype"])
+	}
+	md, _ := req["markdown"].(map[string]any)
+	content, _ := md["content"].(string)
+	for _, want := range []string{
+		"## 🔴 磁盘容量超阈值",
+		"> 节点：<font color=\"comment\">官网</font>",
+		"<font color=\"warning\">磁盘 /data 使用率 93.7%",
+		"[打开监控面板 →](http://panel.local/pulse/nodes/7)",
+		"falconPulse", // 飞书关键词兜底，正文里留着产品名
+	} {
+		if !strings.Contains(content, want) {
+			t.Fatalf("markdown 缺少 %q，实际:\n%s", want, content)
+		}
+	}
+	if len(content) > maxWecomMarkdownBytes {
+		t.Fatalf("markdown %d 字节，超过 %d", len(content), maxWecomMarkdownBytes)
+	}
+}
+
+func TestWecomAppMarkdownTruncatedToLimit(t *testing.T) {
+	var content string
+	mux := http.NewServeMux()
+	mux.HandleFunc("/cgi-bin/gettoken", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"errcode": 0, "access_token": "t", "expires_in": 7200})
+	})
+	mux.HandleFunc("/cgi-bin/message/send", func(w http.ResponseWriter, r *http.Request) {
+		var req map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if md, ok := req["markdown"].(map[string]any); ok {
+			content, _ = md["content"].(string)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"errcode": 0})
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	msg := richSampleMessage()
+	msg.Body = strings.Repeat("超长正文", 900) // 中文 3 字节，足够触发截断
+	if _, err := doSend(t, srv.URL, msg); err != nil {
+		t.Fatal(err)
+	}
+	if content == "" {
+		t.Fatal("未取到 markdown 正文")
+	}
+	if len(content) > 2048 {
+		t.Fatalf("markdown %d 字节，超过企业微信 2048 上限", len(content))
+	}
+	if !strings.Contains(content, "…") {
+		t.Fatal("超长正文应被截断并留省略号")
+	}
+	if strings.Contains(content, "</font…") || strings.HasSuffix(content, "<fon") {
+		t.Fatalf("截断把标签切坏了:\n%s", content[len(content)-60:])
+	}
+}
+
+// doSend 只关心能否发出，返回结果详情
+func doSend(t *testing.T, base string, msg Message) (Result, error) {
+	t.Helper()
+	res := NewWithClient(richTestConfig(base), &http.Client{Timeout: 2 * time.Second}).
+		Send(context.Background(), ChannelWecomApp, msg)
+	if res.Channel != ChannelWecomApp {
+		return res, fmt.Errorf("channel = %s", res.Channel)
+	}
+	return res, nil
+}
+
+func TestWecomAppMarkdownFallsBackToText(t *testing.T) {
+	var msgtypes []string
+	n := 0
+	mux := http.NewServeMux()
+	mux.HandleFunc("/cgi-bin/gettoken", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"errcode": 0, "access_token": "t", "expires_in": 7200})
+	})
+	mux.HandleFunc("/cgi-bin/message/send", func(w http.ResponseWriter, r *http.Request) {
+		var req map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		msgtypes = append(msgtypes, fmt.Sprint(req["msgtype"]))
+		n++
+		code := 0
+		if n == 1 {
+			code = 45009 // 超频：markdown 这次没发出去
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"errcode": code, "errmsg": "api freq limit"})
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	res := NewWithClient(richTestConfig(srv.URL), &http.Client{Timeout: 2 * time.Second}).
+		Send(context.Background(), ChannelWecomApp, richSampleMessage())
+	if !res.OK {
+		t.Fatalf("应退回纯文本后成功: %+v", res)
+	}
+	if len(msgtypes) != 2 || msgtypes[0] != "markdown" || msgtypes[1] != "text" {
+		t.Fatalf("发送顺序 = %v，应为 markdown → text", msgtypes)
+	}
+	if !strings.Contains(res.Detail, "退回纯文本") {
+		t.Fatalf("Detail 应说明退回纯文本: %s", res.Detail)
+	}
+}
+
+func TestFeishuRichPostAndFallback(t *testing.T) {
+	var payloads []map[string]any
+	n := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var p map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&p)
+		payloads = append(payloads, p)
+		n++
+		if n == 1 {
+			// 关键词没命中（正文里其实有 falconPulse，这里只模拟富文本被拒）
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 19024, "msg": "Key Words Not Found"})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "msg": "success"})
+	}))
+	defer srv.Close()
+
+	cfg := Config{FeishuWebhook: srv.URL, RichText: true, PanelURL: "http://panel.local/pulse"}
+	res := NewWithClient(cfg, &http.Client{Timeout: 2 * time.Second}).Send(context.Background(), ChannelFeishu, richSampleMessage())
+	if len(payloads) != 2 {
+		t.Fatalf("应重发一次，实际 %d 次", len(payloads))
+	}
+	first, _ := payloads[0]["content"].(map[string]any)
+	post, _ := first["post"].(map[string]any)
+	zh, _ := post["zh_cn"].(map[string]any)
+	title, _ := zh["title"].(string)
+	if !strings.Contains(title, "磁盘容量超阈值") {
+		t.Fatalf("飞书 post title = %q", title)
+	}
+	lines, _ := zh["content"].([]any)
+	if len(lines) < 3 {
+		t.Fatalf("post 行数 = %d", len(lines))
+	}
+	if payloads[0]["msg_type"] != "post" || payloads[1]["msg_type"] != "text" {
+		t.Fatalf("msg_type 序列 = %v / %v", payloads[0]["msg_type"], payloads[1]["msg_type"])
+	}
+	if !res.OK || !strings.Contains(res.Detail, "退回纯文本") {
+		t.Fatalf("result: %+v", res)
+	}
+	// 富文本里必须带面板链接
+	if !strings.Contains(fmt.Sprint(lines), "/pulse/nodes/7") {
+		t.Fatalf("post 内容缺少面板链接: %v", lines)
+	}
+}
+
+func TestTelegramHTMLWithPlainFallback(t *testing.T) {
+	var forms []string
+	n := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		forms = append(forms, r.Form.Encode())
+		n++
+		w.Header().Set("Content-Type", "application/json")
+		if n == 1 {
+			_, _ = w.Write([]byte(`{"ok":false,"error_code":400,"description":"Bad Request: can't parse entities"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer srv.Close()
+
+	cfg := Config{TGBotToken: "t", TGChatID: "c", TelegramAPIBase: srv.URL, RichText: true, PanelURL: "http://panel.local/pulse"}
+	res := NewWithClient(cfg, &http.Client{Timeout: 2 * time.Second}).Send(context.Background(), ChannelTelegram, richSampleMessage())
+	if len(forms) != 2 {
+		t.Fatalf("应重发一次，实际 %d 次", len(forms))
+	}
+	if !strings.Contains(forms[0], "parse_mode=HTML") || !strings.Contains(forms[0], "%3Cb%3E") {
+		t.Fatalf("首次应为 HTML 排版: %s", forms[0][:min(200, len(forms[0]))])
+	}
+	if strings.Contains(forms[1], "parse_mode") {
+		t.Fatalf("重发应不带 parse_mode: %s", forms[1][:min(200, len(forms[1]))])
+	}
+	if !res.OK || !strings.Contains(res.Detail, "退回纯文本") {
+		t.Fatalf("result: %+v", res)
+	}
+}
+
+// 传输层失败（可能已送达）不该重发，避免重复告警
+func TestRichTextTransportErrorNoResend(t *testing.T) {
+	var n int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&n, 1)
+		http.Error(w, "bad gateway", http.StatusBadGateway)
+	}))
+	defer srv.Close()
+
+	cfg := Config{FeishuWebhook: srv.URL, RichText: true}
+	res := NewWithClient(cfg, &http.Client{Timeout: 2 * time.Second}).Send(context.Background(), ChannelFeishu, richSampleMessage())
+	if res.OK {
+		t.Fatal("502 应判失败")
+	}
+	if got := atomic.LoadInt32(&n); got != 1 {
+		t.Fatalf("传输层失败不应重发，实际请求 %d 次", got)
+	}
+}
+
+// 关掉开关时必须回到纯文本（微信端看通知的场景）
+func TestRichTextDisabledSendsPlainText(t *testing.T) {
+	var msgtypes []string
+	mux := http.NewServeMux()
+	mux.HandleFunc("/cgi-bin/gettoken", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"errcode": 0, "access_token": "t", "expires_in": 7200})
+	})
+	mux.HandleFunc("/cgi-bin/message/send", func(w http.ResponseWriter, r *http.Request) {
+		var req map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		msgtypes = append(msgtypes, fmt.Sprint(req["msgtype"]))
+		_ = json.NewEncoder(w).Encode(map[string]any{"errcode": 0})
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	cfg := richTestConfig(srv.URL)
+	cfg.RichText = false
+	res := NewWithClient(cfg, &http.Client{Timeout: 2 * time.Second}).Send(context.Background(), ChannelWecomApp, richSampleMessage())
+	if !res.OK {
+		t.Fatalf("result: %+v", res)
+	}
+	if len(msgtypes) != 1 || msgtypes[0] != "text" {
+		t.Fatalf("msgtypes = %v, want [text]", msgtypes)
+	}
+}
+
+// 企业微信群机器人始终是纯文本，且 @ 人用的就是 text 的 mentioned_list
+func TestWecomRobotStaysPlainText(t *testing.T) {
+	var got map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&got)
+		_ = json.NewEncoder(w).Encode(map[string]any{"errcode": 0, "errmsg": "ok"})
+	}))
+	defer srv.Close()
+
+	cfg := Config{WecomWebhook: srv.URL, RichText: true}
+	if res := NewWithClient(cfg, &http.Client{Timeout: 2 * time.Second}).Send(context.Background(), ChannelWecom, richSampleMessage()); !res.OK {
+		t.Fatalf("result: %+v", res)
+	}
+	if got["msgtype"] != "text" {
+		t.Fatalf("群机器人 msgtype = %v, want text", got["msgtype"])
+	}
+}
+
+func TestWecomMarkdownAndTelegramHTMLHelpers(t *testing.T) {
+	cfg := Config{PanelURL: "http://p/pulse"}
+	msg := Message{Kind: "recover", Severity: "info", NodeName: "硅谷", Body: "节点恢复上线", NodeID: 3}
+	md := wecomMarkdown(cfg, msg, maxWecomMarkdownBytes)
+	if !strings.Contains(md, "✅") || !strings.Contains(md, `<font color="info">`) {
+		t.Fatalf("恢复事件应是绿色 ✅:\n%s", md)
+	}
+	html := telegramHTML(cfg, msg)
+	if !strings.Contains(html, "<a href=\"http://p/pulse/nodes/3\">") {
+		t.Fatalf("Telegram 链接缺失: %s", html)
+	}
+	esc := telegramHTML(Config{}, Message{Kind: "cpu", NodeName: "a<b>&c", Body: "x > y"})
+	if !strings.Contains(esc, "a&lt;b&gt;&amp;c") {
+		t.Fatalf("HTML 转义缺失: %s", esc)
+	}
+	if panelLink(Config{}, msg) != "" {
+		t.Fatal("未配置外链时不应带链接")
+	}
+}
+
+// min 用 Go 1.21+ 内置即可，这里不再自定义

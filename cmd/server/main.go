@@ -523,7 +523,9 @@ func (s *Server) handleNotifyTest(w http.ResponseWriter, r *http.Request, u *sto
 		CorpSecret *string `json:"corp_secret"`
 		AgentID    *string `json:"agent_id"`
 		ToUser     *string `json:"to_user"`
-		APIBase    *string `json:"api_base"` // 可选：改企业微信 API 域名（私有化代理 / 联调用）
+		APIBase    *string `json:"api_base"`  // 可选：改企业微信 API 域名（私有化代理 / 联调用）
+		RichText   *bool   `json:"rich_text"` // 可选：本次测试用富文本还是纯文本（不传就用已保存设置）
+		PanelURL   *string `json:"panel_url"` // 可选：面板外链前缀，非空时测试消息也带面板链接
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "请求格式错误"})
@@ -577,6 +579,12 @@ func (s *Server) handleNotifyTest(w http.ResponseWriter, r *http.Request, u *sto
 	if body.APIBase != nil && channel == notify.ChannelWecomApp {
 		notifier.WecomAPIBase = strings.TrimSpace(*body.APIBase)
 	}
+	if body.RichText != nil {
+		notifier.RichText = *body.RichText
+	}
+	if body.PanelURL != nil {
+		notifier.PanelURL = strings.TrimSpace(*body.PanelURL)
+	}
 
 	host, _ := os.Hostname()
 	if host == "" {
@@ -602,6 +610,7 @@ func (s *Server) handleNotifyTest(w http.ResponseWriter, r *http.Request, u *sto
 		"code":         res.Code,
 		"detail":       res.Detail,
 		"enabled":      notifier.Enabled(channel),
+		"rich_text":    notifier.RichText && channel != notify.ChannelWecom, // 群机器人始终纯文本
 	})
 }
 
