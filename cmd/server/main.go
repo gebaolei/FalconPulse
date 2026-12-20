@@ -509,6 +509,27 @@ func (s *Server) denyIfNoAccess(w http.ResponseWriter, u *storage.User, nodeID i
 	return false
 }
 
+// notifyFormatName 告诉前端本次实际用的报文格式，免得“设了 markdown 但微信里看不到”查不清
+func notifyFormatName(cfg notify.Config, channel string) string {
+	switch channel {
+	case notify.ChannelWecomApp:
+		return notify.ConfigFormat(cfg)
+	case notify.ChannelFeishu:
+		if cfg.RichText {
+			return "post"
+		}
+		return "text"
+	case notify.ChannelTelegram:
+		if cfg.RichText {
+			return "HTML"
+		}
+		return "text"
+	case notify.ChannelWecom:
+		return "text"
+	}
+	return "json"
+}
+
 // handleNotifyTest 向单个渠道发一条测试文本，直接把 code / errmsg 回显给前端。
 // body 里的 url / secret / token / chat_id 会覆盖已保存配置（传空字符串表示清空），
 // 因此填完输入框就能直接测，不必须先保存。
@@ -525,6 +546,7 @@ func (s *Server) handleNotifyTest(w http.ResponseWriter, r *http.Request, u *sto
 		ToUser     *string `json:"to_user"`
 		APIBase    *string `json:"api_base"`  // 可选：改企业微信 API 域名（私有化代理 / 联调用）
 		RichText   *bool   `json:"rich_text"` // 可选：本次测试用富文本还是纯文本（不传就用已保存设置）
+		Format     *string `json:"format"`    // 可选：企业微信应用消息类型 text / markdown / news
 		PanelURL   *string `json:"panel_url"` // 可选：面板外链前缀，非空时测试消息也带面板链接
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -582,6 +604,9 @@ func (s *Server) handleNotifyTest(w http.ResponseWriter, r *http.Request, u *sto
 	if body.RichText != nil {
 		notifier.RichText = *body.RichText
 	}
+	if body.Format != nil && channel == notify.ChannelWecomApp {
+		notifier.WecomAppFormat = strings.ToLower(strings.TrimSpace(*body.Format))
+	}
 	if body.PanelURL != nil {
 		notifier.PanelURL = strings.TrimSpace(*body.PanelURL)
 	}
@@ -594,6 +619,7 @@ func (s *Server) handleNotifyTest(w http.ResponseWriter, r *http.Request, u *sto
 	msg := notify.Message{
 		Title:    title,
 		Body:     "这是一条 falconPulse 告警通道测试消息，收到即表示配置生效。",
+		NodeName: host, // 逐行排版里会带出「👤 节点: 主机名」，一眼看出是哪台机器发的
 		Text:     fmt.Sprintf("%s\n这是一条 falconPulse 告警通道测试消息，收到即表示配置生效。\n来源主机: %s\n时间: %s", title, host, time.Now().Format("2006-01-02 15:04:05")),
 		Kind:     "test",
 		Severity: "info",
@@ -611,6 +637,7 @@ func (s *Server) handleNotifyTest(w http.ResponseWriter, r *http.Request, u *sto
 		"detail":       res.Detail,
 		"enabled":      notifier.Enabled(channel),
 		"rich_text":    notifier.RichText && channel != notify.ChannelWecom, // 群机器人始终纯文本
+		"format":       notifyFormatName(notifier, channel),
 	})
 }
 

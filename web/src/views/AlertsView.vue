@@ -531,17 +531,25 @@ function fieldSet(e: Event, key: keyof SystemSettings) {
         <div class="flex flex-wrap items-start justify-between gap-3">
           <div class="space-y-1">
             <h4 class="text-sm font-bold" style="color: var(--text-main);">富文本排版</h4>
-            <p class="text-[11px] leading-relaxed" style="color: var(--text-muted);">企业微信应用消息用 markdown 引用块（标题带级别、字段逐行、关键内容上色），飞书用富文本 post，Telegram 用 HTML。<span class="font-medium" style="color: var(--text-secondary);">企业微信群机器人始终是纯文本</span> —— markdown 里 @ 人不生效。</p>
+            <p class="text-[11px] leading-relaxed" style="color: var(--text-muted);">飞书用富文本 post，Telegram 用 HTML，企业微信应用消息可选图文卡片 / markdown / 纯文本（下面选）。<span class="font-medium" style="color: var(--text-secondary);">靠微信收到告警就选逐行文本或图文卡片</span>，微信里只渲染这两种。<span class="font-medium" style="color: var(--text-secondary);">企业微信群机器人始终是纯文本</span> —— markdown 里 @ 人不生效。</p>
           </div>
           <button @click="settings.notify_rich_text = !settings.notify_rich_text" :disabled="!isAdmin" class="relative h-6 w-11 shrink-0 rounded-full transition-colors disabled:opacity-40" :style="{ background: settings.notify_rich_text ? '#06b6d4' : '#94a3b8' }">
             <span class="absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-all" :style="{ left: settings.notify_rich_text ? '1.4rem' : '0.15rem' }"></span>
           </button>
         </div>
         <label class="block space-y-1.5">
+          <span class="block font-medium text-xs" style="color: var(--text-secondary);">企业微信应用消息类型</span>
+          <select v-model="settings.wecom_app_format" :disabled="!isAdmin" class="glass-sub w-full rounded-xl px-3 py-2.5 text-xs outline-none focus:border-cyan-500 disabled:opacity-60" style="color: var(--text-main);">
+            <option value="text">逐行文本 + emoji —— 一行一个字段，微信和企业微信里都能看（默认）</option>
+            <option value="news">图文卡片 news —— 整卡可点直达节点详情，微信里也能看</option>
+            <option value="markdown">markdown 引用块 —— 排版最强（字段上色），但微信里显示「暂不支持此消息类型」</option>
+          </select>
+        </label>
+        <label class="block space-y-1.5">
           <span class="block font-medium text-xs" style="color: var(--text-secondary);">面板外链（可选）</span>
           <input v-model="settings.notify_panel_url" :disabled="!isAdmin" maxlength="120" placeholder="https://dev.yilanshuzi.com/pulse" class="glass-sub w-full rounded-xl px-3.5 py-2.5 font-mono text-[11px] outline-none focus:border-cyan-500 disabled:opacity-60" style="color: var(--text-main);" />
         </label>
-        <p class="text-[10px] leading-relaxed" style="color: var(--text-faint);">填了之后消息末尾带「打开监控面板」链接，节点相关的告警直接跳到该节点详情。三点注意：企业微信 markdown 上限 2048 字节（超长自动截断）、markdown 消息<span class="font-medium" style="color: var(--text-secondary);">不能 @ 成员</span>、<span class="font-medium" style="color: var(--text-secondary);">微信客户端（微工作台）不渲染 markdown</span> —— 主要在手机微信里看通知就把上面的开关关掉。富文本发送被平台拒时会自动退回纯文本重发一次，不会丢通知；改动要点「保存全部通道」才作用于真实告警。</p>
+        <p class="text-[10px] leading-relaxed" style="color: var(--text-faint);">填了面板外链，消息末尾就会带「打开监控面板」，节点相关的告警直达该节点详情。三点注意：① <span class="font-medium" style="color: var(--text-secondary);">微信客户端（微信插件 / 微工作台）只渲染纯文本与图文卡片</span>，markdown 在微信里就是「暂不支持此消息类型，请在企业微信中查看」；② 企业微信 markdown 上限 2048 字节（超长自动截断）而且<span class="font-medium" style="color: var(--text-secondary);">不能 @ 成员</span>；③ 图文卡片的跳转地址是必填项，<span class="font-medium" style="color: var(--text-secondary);">没填面板外链时会自动退回 markdown</span>。富文本被平台拒掉时会自动用纯文本重发一次，不会丢通知；改动要点「保存全部通道」才作用于真实告警。</p>
       </div>
 
       <div class="grid grid-cols-1 gap-5 lg:grid-cols-2">

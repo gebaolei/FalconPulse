@@ -65,6 +65,9 @@ type Config struct {
 	// 富文本排版：企业微信应用消息走 markdown、飞书走富文本 post、Telegram 走 HTML。
 	// 关掉就全部退回纯文本（微信端/微工作台看不到 markdown 的团队可以关）。
 	RichText bool
+	// WecomAppFormat 企业微信应用消息类型：text / markdown / news（图文，微信端也能看）；
+	// 空值按 news 处理（没配面板外链时自动退回 markdown）
+	WecomAppFormat string
 	// PanelURL 面板外链前缀（如 https://example.com/pulse），非空时消息末尾带可点链接
 	PanelURL string
 
@@ -101,6 +104,7 @@ func FromSettings(s protocol.SystemSettings) Config {
 		TGBotToken:         strings.TrimSpace(s.TGBotToken),
 		TGChatID:           strings.TrimSpace(s.TGChatID),
 		RichText:           s.NotifyRichText,
+		WecomAppFormat:     strings.ToLower(strings.TrimSpace(s.WecomAppFormat)),
 		PanelURL:           strings.TrimSpace(s.NotifyPanelURL),
 	}
 }
@@ -187,7 +191,7 @@ func (s *Sender) Send(ctx context.Context, channel string, msg Message) Result {
 	case ChannelFeishu:
 		return s.sendFeishu(ctx, msg)
 	case ChannelWecom:
-		return s.sendWecom(ctx, msg.Text)
+		return s.sendWecom(ctx, plainText(s.cfg, msg))
 	case ChannelWecomApp:
 		return s.sendWecomApp(ctx, msg)
 	case ChannelWebhook:
@@ -232,7 +236,7 @@ func (s *Sender) sendFeishu(ctx context.Context, msg Message) Result {
 		if rich.OK || !shouldFallback(rich) {
 			return rich
 		}
-		plain := s.postFeishu(ctx, feishuTextPayload(msg.Text))
+		plain := s.postFeishu(ctx, feishuTextPayload(plainText(s.cfg, msg)))
 		plain.Detail = fallbackNote(rich, plain)
 		return plain
 	}
@@ -376,7 +380,11 @@ func (s *Sender) wecomAccessToken(ctx context.Context, force bool) (string, erro
 	return token, nil
 }
 
-// sendWecomApp 富文本走 markdown 引用块（微信端/微工作台不渲染 markdown，可用开关退回纯文本）
+// WecomAppFormat 返回企业微信应用消息当前生效的排版（给发送测试回显用）
+func (s *Sender) WecomAppFormat() string { return normalizeFormat(s.cfg) }
+
+// sendWecomApp 排版可选：text / markdown / news（图文，微信端也能看）。
+// 微信客户端（微工作台）只渲染 text 与图文卡片，markdown 会显示“暂不支持此消息类型”。
 func (s *Sender) sendWecomApp(ctx context.Context, msg Message) Result {
 	if !s.cfg.Enabled(ChannelWecomApp) {
 		return Result{Channel: ChannelWecomApp, Detail: "未配置企业微信应用消息（企业 ID / 应用 Secret / AgentId 缺一不可）"}
@@ -389,16 +397,20 @@ func (s *Sender) sendWecomApp(ctx context.Context, msg Message) Result {
 	if toUser == "" {
 		toUser = "@all"
 	}
-	if s.cfg.RichText {
-		rich := s.postWecomApp(ctx, agentID, toUser, wecomMarkdownPayload(wecomMarkdown(s.cfg, msg, maxWecomMarkdownBytes)))
+	if format := normalizeFormat(s.cfg); format != FormatText {
+		payload := wecomAppNews(s.cfg, msg)
+		if format == FormatMarkdown {
+			payload = wecomMarkdownPayload(wecomMarkdown(s.cfg, msg, maxWecomMarkdownBytes))
+		}
+		rich := s.postWecomApp(ctx, agentID, toUser, payload)
 		if rich.OK || !shouldFallback(rich) {
 			return rich
 		}
-		plain := s.postWecomApp(ctx, agentID, toUser, wecomAppTextPayload(msg.Text, maxWecomTextBytes))
+		plain := s.postWecomApp(ctx, agentID, toUser, wecomAppTextPayload(plainText(s.cfg, msg), maxWecomTextBytes))
 		plain.Detail = fallbackNote(rich, plain)
 		return plain
 	}
-	return s.postWecomApp(ctx, agentID, toUser, wecomAppTextPayload(msg.Text, maxWecomTextBytes))
+	return s.postWecomApp(ctx, agentID, toUser, wecomAppTextPayload(plainText(s.cfg, msg), maxWecomTextBytes))
 }
 
 func wecomAppTextPayload(text string, limit int) map[string]any {
@@ -457,6 +469,8 @@ func (s *Sender) sendWebhook(ctx context.Context, msg Message) Result {
 		res.Detail = "未配置通用 Webhook"
 		return res
 	}
+	// IM 机器人兼容字段用逐行排版，粘到只吃 text 的地方也能看清
+	text := plainText(s.cfg, msg)
 	payload := map[string]any{
 		"title":      msg.Title,
 		"message":    msg.Body,
@@ -467,8 +481,8 @@ func (s *Sender) sendWebhook(ctx context.Context, msg Message) Result {
 		// 以下为 IM 机器人常见报文字段，便于把通用地址直接指向钉钉等机器人
 		"msg_type": "text",
 		"msgtype":  "text",
-		"content":  map[string]string{"text": msg.Text},
-		"text":     map[string]string{"content": msg.Text},
+		"content":  map[string]string{"text": text},
+		"text":     map[string]string{"content": text},
 	}
 	fields, status, err := s.postJSON(ctx, s.cfg.WebhookURL, payload)
 	if err != nil {
@@ -499,11 +513,11 @@ func (s *Sender) sendTelegram(ctx context.Context, msg Message) Result {
 		if rich.OK || !shouldFallback(rich) {
 			return rich
 		}
-		plain := s.postTelegram(ctx, msg.Text, "")
+		plain := s.postTelegram(ctx, plainText(s.cfg, msg), "")
 		plain.Detail = fallbackNote(rich, plain)
 		return plain
 	}
-	return s.postTelegram(ctx, msg.Text, "")
+	return s.postTelegram(ctx, plainText(s.cfg, msg), "")
 }
 
 func (s *Sender) postTelegram(ctx context.Context, text, parseMode string) Result {

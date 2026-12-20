@@ -252,6 +252,10 @@ func TestSettingsNotifyChannelsRoundTrip(t *testing.T) {
 	if defaults.NotifyPanelURL != "" {
 		t.Fatalf("面板外链默认应为空，实际 %q", defaults.NotifyPanelURL)
 	}
+	// 企业微信应用消息默认走逐行文本：微信端只渲染 text 与图文卡片，markdown 会显示“暂不支持此消息类型”
+	if defaults.WecomAppFormat != "text" {
+		t.Fatalf("wecom_app_format 默认应为 text，实际 %q", defaults.WecomAppFormat)
+	}
 
 	in := protocol.SystemSettings{
 		OfflineGraceSec: 45,
@@ -339,6 +343,7 @@ func TestSettingsNotifyChannelsRoundTrip(t *testing.T) {
 	// 富文本开关与面板外链要能存/读；尾部斜杠应被归一化（否则拼出 //nodes/1）
 	in.NotifyRichText = true
 	in.NotifyPanelURL = "http://panel.local/pulse//"
+	in.WecomAppFormat = " NEWS " // 大小写与空格入库前归一化
 	if err := st.SaveSettings(in); err != nil {
 		t.Fatalf("save rich text settings: %v", err)
 	}
@@ -348,14 +353,21 @@ func TestSettingsNotifyChannelsRoundTrip(t *testing.T) {
 	if !got.NotifyRichText || got.NotifyPanelURL != "http://panel.local/pulse" {
 		t.Fatalf("富文本/外链回读不一致: %+v", got)
 	}
+	if got.WecomAppFormat != "news" {
+		t.Fatalf("消息类型应归一化为 news，实际 %q", got.WecomAppFormat)
+	}
 
 	in.NotifyRichText = false
 	in.NotifyPanelURL = " "
+	in.WecomAppFormat = " Markdown "
 	if err := st.SaveSettings(in); err != nil {
 		t.Fatalf("clear rich text settings: %v", err)
 	}
 	if got, err = st.GetSettings(); err != nil || got.NotifyRichText || got.NotifyPanelURL != "" {
 		t.Fatalf("富文本应可关闭、外链应可清空: %+v err=%v", got, err)
+	}
+	if got.WecomAppFormat != "markdown" {
+		t.Fatalf("消息类型应保留且归一化，实际 %q", got.WecomAppFormat)
 	}
 
 	in.WecomAppToUser = "  "

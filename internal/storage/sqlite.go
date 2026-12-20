@@ -288,6 +288,7 @@ func (s *Store) migrate() error {
 		"wecom_app_corp_secret": "",
 		"wecom_app_agent_id":    "",
 		"wecom_app_to_user":     "@all",
+		"wecom_app_format":      "text",
 		"notify_rich_text":      "true",
 		"notify_panel_url":      "",
 		"tg_bot_token":          "",
@@ -1011,6 +1012,8 @@ func (s *Store) GetSettings() (protocol.SystemSettings, error) {
 			out.TGBotToken = v
 		case "tg_chat_id":
 			out.TGChatID = v
+		case "wecom_app_format":
+			out.WecomAppFormat = strings.ToLower(strings.TrimSpace(v))
 		case "notify_rich_text":
 			out.NotifyRichText = v == "true" || v == "1"
 		case "notify_panel_url":
@@ -1044,6 +1047,7 @@ func (s *Store) SaveSettings(cfg protocol.SystemSettings) error {
 	cfg.WecomAppCorpSecret = strings.TrimSpace(cfg.WecomAppCorpSecret)
 	cfg.WecomAppAgentID = strings.TrimSpace(cfg.WecomAppAgentID)
 	cfg.WecomAppToUser = strings.TrimSpace(cfg.WecomAppToUser)
+	cfg.WecomAppFormat = strings.ToLower(strings.TrimSpace(cfg.WecomAppFormat))
 	if cfg.WecomAppToUser == "" {
 		cfg.WecomAppToUser = "@all"
 	}
@@ -1062,6 +1066,7 @@ func (s *Store) SaveSettings(cfg protocol.SystemSettings) error {
 		"wecom_app_corp_secret": cfg.WecomAppCorpSecret,
 		"wecom_app_agent_id":    cfg.WecomAppAgentID,
 		"wecom_app_to_user":     cfg.WecomAppToUser,
+		"wecom_app_format":      cfg.WecomAppFormat,
 		"tg_bot_token":          cfg.TGBotToken,
 		"tg_chat_id":            cfg.TGChatID,
 		"public_ip_probe":       strconv.FormatBool(cfg.PublicIPProbe),

@@ -113,6 +113,7 @@ export interface SystemSettings {
   wecom_app_corp_secret: string
   wecom_app_agent_id: string
   wecom_app_to_user: string
+  wecom_app_format: string
   tg_bot_token: string
   tg_chat_id: string
   notify_rich_text: boolean

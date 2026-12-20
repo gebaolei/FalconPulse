@@ -251,6 +251,7 @@ export const settings = ref<SystemSettings>({
   wecom_app_corp_secret: '',
   wecom_app_agent_id: '',
   wecom_app_to_user: '@all',
+  wecom_app_format: 'text',
   tg_bot_token: '',
   tg_chat_id: '',
   public_ip_probe: true,
@@ -593,7 +594,8 @@ function notifyTestBody(channel: NotifyChannel): Record<string, string | boolean
         corp_id: s.wecom_app_corp_id.trim(),
         corp_secret: s.wecom_app_corp_secret.trim(),
         agent_id: s.wecom_app_agent_id.trim(),
-        to_user: s.wecom_app_to_user.trim()
+        to_user: s.wecom_app_to_user.trim(),
+        format: s.wecom_app_format
       }
     case 'webhook':
       return { channel, ...style, url: s.webhook_url.trim() }

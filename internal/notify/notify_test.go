@@ -520,6 +520,7 @@ func richSampleMessage() Message {
 
 func richTestConfig(base string) Config {
 	return Config{
+		WecomAppFormat:     FormatMarkdown, // 这一组用例针对 markdown，图文卡片另测
 		WecomAppCorpID:     "wx1234567890abcdef",
 		WecomAppCorpSecret: "secret",
 		WecomAppAgentID:    "1000008",
@@ -559,11 +560,12 @@ func TestWecomAppSendsMarkdownWithPanelLink(t *testing.T) {
 	md, _ := req["markdown"].(map[string]any)
 	content, _ := md["content"].(string)
 	for _, want := range []string{
-		"## 🔴 磁盘容量超阈值",
-		"> 节点：<font color=\"comment\">官网</font>",
+		"## 💾 磁盘容量超阈值 · 官网",
+		"> 👤 节点: 官网",
 		"<font color=\"warning\">磁盘 /data 使用率 93.7%",
-		"[打开监控面板 →](http://panel.local/pulse/nodes/7)",
-		"falconPulse", // 飞书关键词兜底，正文里留着产品名
+		"> 🚨 状态: <font color=\"warning\">严重</font>",
+		"[打开监控面板](http://panel.local/pulse/nodes/7)",
+		"📮 来源: falconPulse", // 飞书关键词兜底，正文里留着产品名
 	} {
 		if !strings.Contains(content, want) {
 			t.Fatalf("markdown 缺少 %q，实际:\n%s", want, content)
@@ -817,3 +819,206 @@ func TestWecomMarkdownAndTelegramHTMLHelpers(t *testing.T) {
 }
 
 // min 用 Go 1.21+ 内置即可，这里不再自定义
+
+// ---------- 企业微信应用消息：图文卡片 news 是微信端唯一能看的富文本 ----------
+
+func TestWecomAppNewsCard(t *testing.T) {
+	var req map[string]any
+	mux := http.NewServeMux()
+	mux.HandleFunc("/cgi-bin/gettoken", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"errcode": 0, "access_token": "t", "expires_in": 7200})
+	})
+	mux.HandleFunc("/cgi-bin/message/send", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		_ = json.NewEncoder(w).Encode(map[string]any{"errcode": 0})
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	cfg := richTestConfig(srv.URL)
+	cfg.WecomAppFormat = FormatNews
+	res := NewWithClient(cfg, &http.Client{Timeout: 2 * time.Second}).Send(context.Background(), ChannelWecomApp, richSampleMessage())
+	if !res.OK {
+		t.Fatalf("result: %+v", res)
+	}
+	if req["msgtype"] != FormatNews {
+		t.Fatalf("msgtype = %v, want news", req["msgtype"])
+	}
+	news, _ := req["news"].(map[string]any)
+	arts, _ := news["articles"].([]any)
+	if len(arts) != 1 {
+		t.Fatalf("articles = %v", news["articles"])
+	}
+	a, _ := arts[0].(map[string]any)
+	title, _ := a["title"].(string)
+	desc, _ := a["description"].(string)
+	link, _ := a["url"].(string)
+	if !strings.Contains(title, "磁盘容量超阈值") || !strings.Contains(title, "官网") {
+		t.Fatalf("图文卡片 title = %q", title)
+	}
+	if !strings.Contains(desc, "93.7%") || !strings.Contains(desc, "falconPulse") {
+		t.Fatalf("图文卡片 description = %q", desc)
+	}
+	if link != "http://panel.local/pulse/nodes/7" {
+		t.Fatalf("图文卡片 url = %q", link)
+	}
+	// 平台硬限制：title ≤128 字节、description ≤512 字节
+	if len(title) > 128 || len(desc) > 512 {
+		t.Fatalf("图文卡片超出平台限制: title %d / desc %d 字节", len(title), len(desc))
+	}
+}
+
+// 图文卡片的 url 是必填项：没配面板外链时必须退回 markdown
+func TestWecomAppNewsNeedsPanelURL(t *testing.T) {
+	var msgtypes []string
+	mux := http.NewServeMux()
+	mux.HandleFunc("/cgi-bin/gettoken", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"errcode": 0, "access_token": "t", "expires_in": 7200})
+	})
+	mux.HandleFunc("/cgi-bin/message/send", func(w http.ResponseWriter, r *http.Request) {
+		var req map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		msgtypes = append(msgtypes, fmt.Sprint(req["msgtype"]))
+		_ = json.NewEncoder(w).Encode(map[string]any{"errcode": 0})
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	cfg := richTestConfig(srv.URL)
+	cfg.WecomAppFormat = FormatNews
+	cfg.PanelURL = ""
+	if res := NewWithClient(cfg, &http.Client{Timeout: 2 * time.Second}).Send(context.Background(), ChannelWecomApp, richSampleMessage()); !res.OK {
+		t.Fatalf("result: %+v", res)
+	}
+	if len(msgtypes) != 1 || msgtypes[0] != FormatMarkdown {
+		t.Fatalf("没配外链时 news 应退回 markdown，实际 %v", msgtypes)
+	}
+}
+
+// 三个排版选项各自生效；关富文本优先于类型选择
+func TestWecomAppFormatSelection(t *testing.T) {
+	cases := []struct {
+		name     string
+		format   string
+		rich     bool
+		wantType string
+	}{
+		{"图文", FormatNews, true, FormatNews},
+		{"markdown", FormatMarkdown, true, FormatMarkdown},
+		{"纯文本", FormatText, true, FormatText},
+		{"无法识别的类型按默认逐行文本", "template_card", true, FormatText},
+		{"大小写照收", "Markdown", true, FormatMarkdown},
+		{"关掉富文本一律纯文本", FormatNews, false, FormatText},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var got string
+			mux := http.NewServeMux()
+			mux.HandleFunc("/cgi-bin/gettoken", func(w http.ResponseWriter, _ *http.Request) {
+				_ = json.NewEncoder(w).Encode(map[string]any{"errcode": 0, "access_token": "t", "expires_in": 7200})
+			})
+			mux.HandleFunc("/cgi-bin/message/send", func(w http.ResponseWriter, r *http.Request) {
+				var req map[string]any
+				_ = json.NewDecoder(r.Body).Decode(&req)
+				got = fmt.Sprint(req["msgtype"])
+				_ = json.NewEncoder(w).Encode(map[string]any{"errcode": 0})
+			})
+			srv := httptest.NewServer(mux)
+			defer srv.Close()
+
+			cfg := richTestConfig(srv.URL)
+			cfg.WecomAppFormat = tc.format
+			cfg.RichText = tc.rich
+			if res := NewWithClient(cfg, &http.Client{Timeout: 2 * time.Second}).Send(context.Background(), ChannelWecomApp, richSampleMessage()); !res.OK {
+				t.Fatalf("result: %+v", res)
+			}
+			if got != tc.wantType {
+				t.Fatalf("format=%q rich=%v 时应发 %s，实际 %s", tc.format, tc.rich, tc.wantType, got)
+			}
+		})
+	}
+}
+
+// 图文卡片同样要有纯文本兜底，否则平台一报错就没人收到告警
+func TestWecomAppNewsFallsBackToText(t *testing.T) {
+	var msgtypes []string
+	n := 0
+	mux := http.NewServeMux()
+	mux.HandleFunc("/cgi-bin/gettoken", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"errcode": 0, "access_token": "t", "expires_in": 7200})
+	})
+	mux.HandleFunc("/cgi-bin/message/send", func(w http.ResponseWriter, r *http.Request) {
+		var req map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		msgtypes = append(msgtypes, fmt.Sprint(req["msgtype"]))
+		n++
+		code := 0
+		if n == 1 {
+			code = 45009
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"errcode": code, "errmsg": "api freq limit"})
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	cfg := richTestConfig(srv.URL)
+	cfg.WecomAppFormat = FormatNews
+	res := NewWithClient(cfg, &http.Client{Timeout: 2 * time.Second}).Send(context.Background(), ChannelWecomApp, richSampleMessage())
+	if !res.OK {
+		t.Fatalf("应退回纯文本后成功: %+v", res)
+	}
+	if len(msgtypes) != 2 || msgtypes[0] != FormatNews || msgtypes[1] != FormatText {
+		t.Fatalf("发送顺序 = %v，应为 news → text", msgtypes)
+	}
+}
+
+// 逐行 emoji 字段排版（对齐运维面板那种通知风格）：微信 / 企业微信 / 飞书 / Telegram 都能看清
+func TestPlainTextFieldLayout(t *testing.T) {
+	cfg := Config{RichText: true, PanelURL: "http://panel.local/pulse"}
+	got := plainText(cfg, richSampleMessage())
+	ts := time.Unix(1766200000, 0).Format("2006-01-02 15:04:05") // 不写死时区，CI 上是 UTC
+	want := "💾 磁盘容量超阈值 · 官网\n\n" +
+		"👤 节点: 官网\n" +
+		"📢 详情: 磁盘 /data 使用率 93.7% 超过阈值 90%（连续 3 次）\n" +
+		"🚨 状态: 严重\n\n" +
+		"🕐 时间: " + ts + "\n" +
+		"🔗 面板: http://panel.local/pulse/nodes/7\n" +
+		"📮 来源: falconPulse"
+	if got != want {
+		t.Fatalf("逐行排版不一致:\n--- got ---\n%s\n--- want ---\n%s", got, want)
+	}
+
+	// 没配外链就不该有面板行；没节点就不该有节点行
+	noLink := plainText(Config{RichText: true}, Message{Kind: "notify", Severity: "warning", Body: "企业微信推送失败"})
+	if strings.Contains(noLink, "🔗 面板") || strings.Contains(noLink, "👤 节点") {
+		t.Fatalf("空字段不应出行:\n%s", noLink)
+	}
+
+	// 关掉富文本要完全回到老样式（有人就是要一行式纯文本）
+	legacy := plainText(Config{}, richSampleMessage())
+	if !strings.Contains(legacy, "[falconPulse][disk] 官网") || strings.Contains(legacy, "👤") {
+		t.Fatalf("富文本关闭后应退回原始纯文本:\n%s", legacy)
+	}
+}
+
+// 群机器人是纯 text，但字段排版同样生效（微信里看就是这个效果）
+func TestWecomRobotUsesFieldLayout(t *testing.T) {
+	var got map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&got)
+		_ = json.NewEncoder(w).Encode(map[string]any{"errcode": 0, "errmsg": "ok"})
+	}))
+	defer srv.Close()
+
+	cfg := Config{WecomWebhook: srv.URL, RichText: true}
+	if res := NewWithClient(cfg, &http.Client{Timeout: 2 * time.Second}).Send(context.Background(), ChannelWecom, richSampleMessage()); !res.OK {
+		t.Fatalf("result: %+v", res)
+	}
+	txt, _ := got["text"].(map[string]any)
+	content, _ := txt["content"].(string)
+	for _, want := range []string{"💾 磁盘容量超阈值 · 官网", "👤 节点: 官网", "🚨 状态: 严重", "📮 来源: falconPulse"} {
+		if !strings.Contains(content, want) {
+			t.Fatalf("群机器人正文缺少 %q:\n%s", want, content)
+		}
+	}
+}

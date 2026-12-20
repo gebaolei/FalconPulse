@@ -138,6 +138,7 @@ type SystemSettings struct {
 	WecomAppCorpSecret string `json:"wecom_app_corp_secret"` // 自建应用 Secret
 	WecomAppAgentID    string `json:"wecom_app_agent_id"`    // 自建应用 AgentId（数字）
 	WecomAppToUser     string `json:"wecom_app_to_user"`     // 接收成员 userid，多个用 | 分隔；@all 表示全员
+	WecomAppFormat     string `json:"wecom_app_format"`      // 消息类型：text / markdown / news（图文）；微信端只认 text 与 news
 	TGBotToken         string `json:"tg_bot_token"`          // Telegram Bot Token（可选）
 	TGChatID           string `json:"tg_chat_id"`            // Telegram Chat ID（可选）
 	NotifyRichText     bool   `json:"notify_rich_text"`      // 富文本排版：企微应用消息 markdown / 飞书 post / Telegram HTML（企微群机器人固定纯文本，要 @ 人）
