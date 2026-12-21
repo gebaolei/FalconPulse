@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import type { LocationQueryRaw } from 'vue-router'
 import { eventKindLabel, eventLevel, relTime, type EventLevelKey } from '../display'
 import {
+  activeIssueCount,
   closeRuleModal,
   events,
   fetchAlerts,
@@ -334,7 +335,16 @@ function fieldSet(e: Event, key: keyof SystemSettings) {
     <!-- 页头：标题与主操作 -->
     <div class="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
       <div>
-        <h2 class="text-xl font-bold tracking-tight" style="color: var(--text-main);">告警中心</h2>
+        <div class="flex flex-wrap items-center gap-2.5">
+          <h2 class="text-xl font-bold tracking-tight" style="color: var(--text-main);">告警中心</h2>
+          <span
+            class="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-mono font-semibold"
+            :class="activeIssueCount > 0 ? 'bg-rose-500/10 text-rose-500 border border-rose-500/20' : 'bg-emerald-500/10 text-emerald-500 border border-emerald-500/20'"
+            title="统计当前离线/重连节点数 + 当前超出已启用规则阈值的指标数（实时变化）"
+          >
+            {{ activeIssueCount > 0 ? `当前 ${activeIssueCount} 项异常` : '当前运行正常' }}
+          </span>
+        </div>
         <p class="mt-1 text-xs" style="color: var(--text-muted);">统一管理告警事件流水、触发规则与防抖阈值、以及消息通知通道。</p>
       </div>
       <div class="flex items-center gap-2.5">
@@ -376,7 +386,7 @@ function fieldSet(e: Event, key: keyof SystemSettings) {
           :style="{ color: tab === t.key ? '' : 'var(--text-muted)' }"
         >
           {{ t.label }}
-          <span v-if="t.badge === 'events'" class="rounded-full bg-rose-500/15 px-1.5 py-0.5 font-mono text-[10px] text-rose-500">{{ events.length }}</span>
+          <span v-if="t.badge === 'events'" class="glass-sub rounded-full px-1.5 py-0.5 font-mono text-[10px]" style="color: var(--text-muted);" title="最近事件流水条数">{{ events.length }}</span>
           <span v-else-if="t.badge === 'rules'" class="glass-sub rounded-full px-1.5 py-0.5 font-mono text-[10px]" style="color: var(--text-muted);">{{ rules.length }}</span>
           <span v-else-if="t.dot" class="h-1.5 w-1.5 rounded-full" :class="kpi.channels ? 'bg-emerald-500' : 'bg-slate-400'"></span>
         </button>

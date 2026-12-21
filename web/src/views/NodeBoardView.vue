@@ -30,7 +30,7 @@ import {
   nodes,
   openEditNode,
   openNodeCmd,
-  recentAlertCount,
+  activeIssueCount,
   restrictedViewer,
   summary,
   upgradeAllNodes,
@@ -244,10 +244,10 @@ onMounted(() => {
         </div>
       </div>
 
-      <!-- KPI 4：集群负载与告警态势（替代原来的静态防抖参数） -->
+      <!-- KPI 4：集群磁盘峰值与当前实时异常 -->
       <div class="glass-card rounded-2xl p-5">
         <div class="flex items-center justify-between text-xs font-medium" style="color: var(--text-muted);">
-          <span>磁盘最高与告警</span>
+          <span>磁盘峰值与当前异常</span>
           <router-link to="/alerts" class="text-cyan-500 hover:underline font-mono text-[11px] font-semibold">告警中心 →</router-link>
         </div>
         <div class="mt-2 flex items-baseline justify-between">
@@ -258,9 +258,10 @@ onMounted(() => {
           <div class="text-right">
             <span
               class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-mono font-semibold"
-              :class="recentAlertCount > 0 ? 'bg-rose-500/10 text-rose-500 border border-rose-500/20' : 'bg-emerald-500/10 text-emerald-500 border border-emerald-500/20'"
+              :class="activeIssueCount > 0 ? 'bg-rose-500/10 text-rose-500 border border-rose-500/20' : 'bg-emerald-500/10 text-emerald-500 border border-emerald-500/20'"
+              title="统计当前离线/重连节点数 + 当前超出已启用规则阈值的指标数（实时变化）"
             >
-              {{ recentAlertCount > 0 ? `${recentAlertCount} 条告警` : '无未恢复告警' }}
+              {{ activeIssueCount > 0 ? `${activeIssueCount} 项异常` : '运行正常' }}
             </span>
           </div>
         </div>

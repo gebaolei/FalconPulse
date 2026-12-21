@@ -211,13 +211,28 @@ export const summary = computed(() => {
   }
 })
 
-/** 近 24 小时活跃告警数量（不含 recover / notify） */
-export const recentAlertCount = computed(() => {
-  const cut = Math.floor(Date.now() / 1000) - 86400
+/** 当前实时异常总数（实时离线/重连节点 + 当前超过启用阈值规则的指标项） */
+export const activeIssueCount = computed(() => {
+  const enabledRules = rules.value.filter(r => r.enabled)
   let count = 0
-  for (const e of events.value) {
-    if (e.created_at < cut || e.kind === 'recover' || e.kind === 'notify') continue
-    if (e.severity === 'error' || e.severity === 'warning') count++
+
+  for (const n of nodes.value) {
+    // 1) 节点当前处于离线或重连抖动状态
+    if (n.status !== 'online') {
+      count++
+      continue
+    }
+    // 2) 在线节点中当前触发了已启用告警规则的指标项
+    if (!n.metrics) continue
+    const ds = n.metrics.disks?.length ? n.metrics.disks : (n.host?.disks || [])
+    const maxDiskPct = ds.length ? Math.max(...ds.map(d => d.pct || 0)) : 0
+    for (const r of enabledRules) {
+      const val =
+        r.metric === 'cpu' ? n.metrics.cpu_pct :
+        r.metric === 'mem' ? n.metrics.mem_pct :
+        r.metric === 'disk' ? maxDiskPct : -1
+      if (val >= r.threshold) count++
+    }
   }
   return count
 })

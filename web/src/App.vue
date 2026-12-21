@@ -30,7 +30,7 @@ import {
   pwErr,
   pwForm,
   pwModalUser,
-  recentAlertCount,
+  activeIssueCount,
   resolveConfirm,
   restrictedViewer,
   saveProfile,
@@ -221,10 +221,11 @@ onBeforeUnmount(() => {
             >
               <span>{{ item.label }}</span>
               <span
-                v-if="item.key === 'alerts' && recentAlertCount > 0"
+                v-if="item.key === 'alerts' && activeIssueCount > 0"
                 class="ml-1.5 inline-flex h-4 min-w-[1rem] items-center justify-center rounded-full bg-rose-500 px-1 font-mono text-[9px] font-bold text-white shadow-sm"
+                title="当前正在触发的异常数量"
               >
-                {{ recentAlertCount > 99 ? '99+' : recentAlertCount }}
+                {{ activeIssueCount > 99 ? '99+' : activeIssueCount }}
               </span>
             </button>
           </nav>
@@ -322,10 +323,10 @@ onBeforeUnmount(() => {
               <path v-if="item.icon2" stroke-linecap="round" stroke-linejoin="round" :d="item.icon2" />
             </svg>
             <span
-              v-if="item.key === 'alerts' && recentAlertCount > 0"
+              v-if="item.key === 'alerts' && activeIssueCount > 0"
               class="absolute -right-1.5 -top-1 flex h-3.5 min-w-[0.875rem] items-center justify-center rounded-full bg-rose-500 px-0.5 font-mono text-[8px] font-bold text-white shadow"
             >
-              {{ recentAlertCount > 9 ? '9+' : recentAlertCount }}
+              {{ activeIssueCount > 9 ? '9+' : activeIssueCount }}
             </span>
           </div>
           <span>{{ item.label }}</span>
