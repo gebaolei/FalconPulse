@@ -296,3 +296,32 @@ export function placeholderVersion(v?: string): boolean {
   if (!s || s === 'unknown' || s === 'dev') return true
   return !/^[0-9]/.test(s)
 }
+
+/**
+ * 把最近几次 CPU 采样值（0~100）转成平滑 SVG Sparkline 路径（viewBox 0 0 48 16）。
+ * 只有 1 个点时画一条水平基线；多点时结合绝对比例与局部波动，既能体现高低又能看出趋势。
+ */
+export function sparklinePath(values: number[] | undefined, fallbackPct = 0): string {
+  const w = 48
+  const h = 16
+  const pad = 2
+  const usableH = h - pad * 2
+  const pts = values && values.length ? values : [fallbackPct]
+  const series = pts.length === 1 ? [pts[0], pts[0]] : pts
+  const maxVal = Math.max(25, ...series)
+  const stepX = w / (series.length - 1)
+  return series
+    .map((v, i) => {
+      const clamped = Math.max(0, Math.min(100, v))
+      const ratio = clamped / maxVal
+      const x = +(i * stepX).toFixed(1)
+      const y = +(h - pad - ratio * usableH).toFixed(1)
+      return `${i === 0 ? 'M' : 'L'}${x},${y}`
+    })
+    .join(' ')
+}
+
+export function sparklineAreaPath(values: number[] | undefined, fallbackPct = 0): string {
+  const line = sparklinePath(values, fallbackPct)
+  return `${line} L48,16 L0,16 Z`
+}

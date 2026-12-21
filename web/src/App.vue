@@ -9,6 +9,7 @@ import {
   checkAuth,
   closeAccountModal,
   cmdModalNode,
+  confirmState,
   copyText,
   createdCmd,
   createNode,
@@ -29,6 +30,8 @@ import {
   pwErr,
   pwForm,
   pwModalUser,
+  recentAlertCount,
+  resolveConfirm,
   restrictedViewer,
   saveProfile,
   savingPw,
@@ -40,7 +43,7 @@ import {
   showAddModal,
   showEditModal,
   theme,
-  toastMsg,
+  toastState,
   toggleTheme,
   user,
   wsConnected,
@@ -50,6 +53,8 @@ import { nodeDeployCmd } from './display'
 
 const route = useRoute()
 const router = useRouter()
+
+const showLoginPw = ref(false)
 
 /** 当前高亮的导航项（由路由推导，不再依赖本地 tab 状态） */
 const activeKey = computed(() => {
@@ -76,6 +81,21 @@ const closeEditModal = () => { showEditModal.value = false }
 const closeCmdModal = () => { cmdModalNode.value = null }
 const closePwModal = () => { pwModalUser.value = null }
 
+/** 全局 Esc 键监听：快速关闭最上层的弹窗 */
+function onGlobalKeydown(e: KeyboardEvent) {
+  if (e.key !== 'Escape') return
+  if (confirmState.value?.open) {
+    resolveConfirm(false)
+    return
+  }
+  if (cmdModalNode.value) { closeCmdModal(); return }
+  if (showAddModal.value) { closeAddModal(); return }
+  if (showEditModal.value) { closeEditModal(); return }
+  if (accountModal.value) { closeAccountModal(); return }
+  if (pwModalUser.value) { closePwModal(); return }
+  if (accountMenu.value) { accountMenu.value = false }
+}
+
 /** 右上角账号下拉菜单开关（选中项时先收起再执行） */
 const accountMenu = ref(false)
 const avatarLetter = computed(() => (user.value?.username || 'F').trim().slice(0, 1).toUpperCase())
@@ -89,10 +109,14 @@ function pickAccountMenu(action: 'password' | 'logout') {
 onMounted(() => {
   initTheme()
   checkAuth()
+  window.addEventListener('keydown', onGlobalKeydown)
 })
 
 // 卸载时关闭 WebSocket，避免路由热更新重复连接
-onBeforeUnmount(closeWS)
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onGlobalKeydown)
+  closeWS()
+})
 </script>
 
 <template>
@@ -133,12 +157,18 @@ onBeforeUnmount(closeWS)
 
       <div class="space-y-3.5 text-xs">
         <label class="block space-y-1">
-          <span class="font-medium" style="color: var(--text-secondary);">管理员用户名</span>
-          <input v-model="loginForm.username" type="text" required class="glass-sub w-full rounded-xl px-3.5 py-2.5 text-xs outline-none focus:border-cyan-500" style="color: var(--text-main);" />
+          <span class="font-medium" style="color: var(--text-secondary);">用户名</span>
+          <input v-model="loginForm.username" type="text" required placeholder="管理员或团队成员账号" class="glass-sub w-full rounded-xl px-3.5 py-2.5 text-xs outline-none focus:border-cyan-500" style="color: var(--text-main);" />
         </label>
         <label class="block space-y-1">
           <span class="font-medium" style="color: var(--text-secondary);">密码</span>
-          <input v-model="loginForm.password" type="password" required placeholder="默认 admin123" class="glass-sub w-full rounded-xl px-3.5 py-2.5 text-xs outline-none focus:border-cyan-500" style="color: var(--text-main);" />
+          <div class="relative">
+            <input v-model="loginForm.password" :type="showLoginPw ? 'text' : 'password'" required placeholder="默认 admin123" class="glass-sub w-full rounded-xl pl-3.5 pr-9 py-2.5 text-xs outline-none focus:border-cyan-500" style="color: var(--text-main);" />
+            <button type="button" @click="showLoginPw = !showLoginPw" class="absolute right-2.5 top-2.5 p-0.5 text-slate-400 hover:text-cyan-500 transition" :title="showLoginPw ? '隐藏密码' : '显示密码'">
+              <svg v-if="showLoginPw" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13.875 18.825A10.05 10.05 0 0112 19c-4.478 0-8.268-2.943-9.543-7a9.97 9.97 0 011.563-3.029m5.858.908a3 3 0 114.243 4.243M9.878 9.878l4.242 4.242M9.88 9.88l-3.29-3.29m7.532 7.532l3.29 3.29M3 3l18 18"/></svg>
+              <svg v-else class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"/></svg>
+            </button>
+          </div>
         </label>
       </div>
 
@@ -181,7 +211,7 @@ onBeforeUnmount(closeWS)
               :disabled="item.key === 'detail' && !selectedNode"
               :title="item.key === 'detail' && !selectedNode ? '请先在节点看板中选择一个节点' : item.label"
               :class="[
-                'rounded-lg px-3 py-1.5 transition',
+                'relative rounded-lg px-3 py-1.5 transition',
                 activeKey === item.key
                   ? 'bg-sky-500/15 text-sky-600 dark:bg-slate-800 dark:text-white font-semibold shadow-sm'
                   : 'hover:bg-black/5 dark:hover:bg-white/5',
@@ -189,7 +219,13 @@ onBeforeUnmount(closeWS)
               ]"
               :style="{ color: activeKey === item.key ? '' : 'var(--text-muted)' }"
             >
-              {{ item.label }}
+              <span>{{ item.label }}</span>
+              <span
+                v-if="item.key === 'alerts' && recentAlertCount > 0"
+                class="ml-1.5 inline-flex h-4 min-w-[1rem] items-center justify-center rounded-full bg-rose-500 px-1 font-mono text-[9px] font-bold text-white shadow-sm"
+              >
+                {{ recentAlertCount > 99 ? '99+' : recentAlertCount }}
+              </span>
             </button>
           </nav>
         </div>
@@ -274,23 +310,31 @@ onBeforeUnmount(closeWS)
           @click="navTo(item.key)"
           :disabled="item.key === 'detail' && !selectedNode"
           :class="[
-            'flex flex-1 flex-col items-center gap-0.5 rounded-xl px-1 py-1.5 text-[10px] font-medium transition',
+            'relative flex flex-1 flex-col items-center gap-0.5 rounded-xl px-1 py-1.5 text-[10px] font-medium transition',
             activeKey === item.key ? 'bg-cyan-500/10 text-cyan-500 dark:text-cyan-400' : '',
             item.key === 'detail' && !selectedNode ? 'opacity-40' : ''
           ]"
           :style="{ color: activeKey === item.key ? '' : 'var(--text-muted)' }"
         >
-          <svg class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
-            <path stroke-linecap="round" stroke-linejoin="round" :d="item.icon" />
-            <path v-if="item.icon2" stroke-linecap="round" stroke-linejoin="round" :d="item.icon2" />
-          </svg>
+          <div class="relative">
+            <svg class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
+              <path stroke-linecap="round" stroke-linejoin="round" :d="item.icon" />
+              <path v-if="item.icon2" stroke-linecap="round" stroke-linejoin="round" :d="item.icon2" />
+            </svg>
+            <span
+              v-if="item.key === 'alerts' && recentAlertCount > 0"
+              class="absolute -right-1.5 -top-1 flex h-3.5 min-w-[0.875rem] items-center justify-center rounded-full bg-rose-500 px-0.5 font-mono text-[8px] font-bold text-white shadow"
+            >
+              {{ recentAlertCount > 9 ? '9+' : recentAlertCount }}
+            </span>
+          </div>
           <span>{{ item.label }}</span>
         </button>
       </div>
     </nav>
 
     <!-- 添加节点一键安装弹窗 -->
-    <div v-if="showAddModal" class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-md">
+    <div v-if="showAddModal" class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-md" @click.self="closeAddModal">
       <div class="glass-card w-full max-w-lg rounded-2xl p-6 shadow-2xl space-y-5">
         <div class="flex items-center justify-between border-b pb-3" style="border-color: var(--header-border);">
           <div class="flex items-center gap-2">
@@ -485,11 +529,80 @@ onBeforeUnmount(closeWS)
       </form>
     </div>
 
-    <!-- 全局 Toast 提示 -->
-    <div v-if="toastMsg" class="fixed bottom-20 right-4 z-50 glass-card rounded-xl px-4 py-3 text-xs font-semibold shadow-2xl md:bottom-6 md:right-6">
-      <div class="flex items-center gap-2">
-        <svg class="h-4 w-4 text-emerald-500" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/></svg>
-        <span style="color: var(--text-main);">{{ toastMsg }}</span>
+    <!-- 全局毛玻璃确认弹窗（替代原生 confirm） -->
+    <div v-if="confirmState?.open" class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-md" @click.self="resolveConfirm(false)">
+      <div class="glass-card w-full max-w-md space-y-4 rounded-2xl p-6 shadow-2xl">
+        <div class="flex items-center gap-3">
+          <div
+            class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border"
+            :class="confirmState.danger ? 'border-rose-500/30 bg-rose-500/10 text-rose-500' : 'border-cyan-500/30 bg-cyan-500/10 text-cyan-500'"
+          >
+            <svg v-if="confirmState.danger" class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"/>
+            </svg>
+            <svg v-else class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/>
+            </svg>
+          </div>
+          <div>
+            <h3 class="text-base font-bold" style="color: var(--text-main);">{{ confirmState.title }}</h3>
+            <p class="text-xs" style="color: var(--text-muted);">操作确认</p>
+          </div>
+        </div>
+
+        <div class="whitespace-pre-line text-xs leading-relaxed" style="color: var(--text-secondary);">
+          {{ confirmState.message }}
+        </div>
+
+        <div class="flex justify-end gap-3 pt-2 text-xs">
+          <button
+            type="button"
+            @click="resolveConfirm(false)"
+            class="glass-sub rounded-xl px-4 py-2 font-medium transition hover:scale-105"
+            style="color: var(--text-muted);"
+          >
+            {{ confirmState.cancelText || '取消' }}
+          </button>
+          <button
+            type="button"
+            @click="resolveConfirm(true)"
+            class="rounded-xl px-5 py-2 font-semibold text-white shadow-lg transition active:scale-95"
+            :class="confirmState.danger ? 'bg-rose-500 hover:bg-rose-600 shadow-rose-500/20' : 'bg-gradient-to-r from-cyan-500 to-blue-600 hover:brightness-110 shadow-cyan-500/20'"
+          >
+            {{ confirmState.confirmText || '确认' }}
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 全局 Toast 提示（支持 success / error / info） -->
+    <div
+      v-if="toastState.msg"
+      class="fixed bottom-20 right-4 z-50 glass-card rounded-xl px-4 py-3 text-xs font-semibold shadow-2xl md:bottom-6 md:right-6 border"
+      :class="[
+        toastState.type === 'error' ? 'border-rose-500/30' : toastState.type === 'info' ? 'border-sky-500/30' : 'border-emerald-500/30'
+      ]"
+    >
+      <div class="flex items-center gap-2.5">
+        <span
+          v-if="toastState.type === 'error'"
+          class="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-rose-500/15 text-rose-500"
+        >
+          <svg class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
+        </span>
+        <span
+          v-else-if="toastState.type === 'info'"
+          class="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-sky-500/15 text-sky-500"
+        >
+          <svg class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+        </span>
+        <span
+          v-else
+          class="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-emerald-500/15 text-emerald-500"
+        >
+          <svg class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/></svg>
+        </span>
+        <span style="color: var(--text-main);">{{ toastState.msg }}</span>
       </div>
     </div>
   </div>

@@ -25,6 +25,7 @@ import {
   hasHiddenDiskMount,
   hiddenDiskMounts,
   historyLoadedFor,
+  historyLoading,
   historyPoints,
   historyRange,
   historySource,
@@ -230,17 +231,34 @@ onMounted(loadNode)
             <span class="opacity-60">系统</span>
             <span class="font-medium" style="color: var(--text-secondary);">{{ selectedNode.host.platform || selectedNode.host.os }} ({{ selectedNode.host.arch }})</span>
           </span>
-          <span v-if="selectedNode.host?.cpu_cores" class="inline-flex items-center gap-1.5">
+          <span v-if="selectedNode.host?.cpu_cores" class="inline-flex items-center gap-1.5" :title="selectedNode.host.cpu_model || ''">
             <span class="opacity-60">规格</span>
             <span class="font-medium" style="color: var(--text-secondary);">{{ selectedNode.host.cpu_cores }}C / {{ Math.round(selectedNode.host.mem_total_gb || 0) }}G</span>
           </span>
+          <span v-if="selectedNode.host?.cpu_model" class="hidden xl:inline-flex items-center gap-1.5 max-w-[14rem] truncate" :title="selectedNode.host.cpu_model">
+            <span class="opacity-60">CPU</span>
+            <span class="truncate" style="color: var(--text-secondary);">{{ selectedNode.host.cpu_model }}</span>
+          </span>
           <span class="inline-flex items-center gap-1.5">
             <span class="opacity-60">内网</span>
-            <span class="font-medium" style="color: var(--text-secondary);">{{ selectedNode.private_ip || '—' }}</span>
+            <span
+              v-if="selectedNode.private_ip"
+              @click="copyText(selectedNode.private_ip, '内网 IP 已复制')"
+              class="cursor-copy font-medium hover:text-cyan-500 transition"
+              title="点击复制内网 IP"
+              style="color: var(--text-secondary);"
+            >{{ selectedNode.private_ip }}</span>
+            <span v-else class="font-medium" style="color: var(--text-secondary);">—</span>
           </span>
           <span class="inline-flex items-center gap-1.5">
             <span class="opacity-60">公网</span>
-            <span class="font-semibold text-cyan-500">{{ selectedNode.public_ip || '—' }}</span>
+            <span
+              v-if="selectedNode.public_ip"
+              @click="copyText(selectedNode.public_ip, '公网 IP 已复制')"
+              class="cursor-copy font-semibold text-cyan-500 hover:underline transition"
+              title="点击复制公网 IP"
+            >{{ selectedNode.public_ip }}</span>
+            <span v-else class="font-semibold text-cyan-500">—</span>
           </span>
           <span class="inline-flex items-center gap-1.5">
             <span class="opacity-60">运行</span>
@@ -275,7 +293,18 @@ onMounted(loadNode)
               {{ r }}
             </button>
           </div>
-          <span class="glass-sub rounded-xl px-2.5 py-1.5 text-[11px] font-mono text-cyan-500 font-semibold">
+          <button
+            @click="fetchHistory(false)"
+            :disabled="historyLoading"
+            title="重新拉取当前区间的历史数据"
+            class="glass-sub flex h-7 w-7 items-center justify-center rounded-xl transition hover:border-cyan-500/50 hover:text-cyan-500"
+            style="color: var(--text-muted);"
+          >
+            <svg class="h-3.5 w-3.5" :class="historyLoading ? 'animate-spin text-cyan-500' : ''" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+            </svg>
+          </button>
+          <span class="glass-sub rounded-xl px-2.5 py-1 text-[11px] font-mono text-cyan-500 font-semibold">
             {{ historySource === '5m' ? '5m 聚合' : '30s 原始' }}
           </span>
         </div>
@@ -285,14 +314,24 @@ onMounted(loadNode)
     <!-- 硬件指标 4 宫格 -->
     <div class="grid grid-cols-2 gap-4 lg:grid-cols-4">
       <div class="glass-card rounded-2xl p-4">
-        <div class="text-xs" style="color: var(--text-muted);">实时 CPU 占用</div>
+        <div class="flex items-center justify-between text-xs" style="color: var(--text-muted);">
+          <span>实时 CPU 占用</span>
+          <span v-if="selectedNode.host?.cpu_cores" class="font-mono text-[10px]">{{ selectedNode.host.cpu_cores }} 核</span>
+        </div>
         <div class="tabular mt-1 flex items-baseline gap-2 font-mono">
           <span class="text-2xl font-bold" style="color: var(--text-main);">{{ (selectedNode.metrics?.cpu_pct || 0).toFixed(1) }}%</span>
-          <span class="text-xs" style="color: var(--text-faint);">Load: {{ selectedNode.metrics?.load1?.toFixed(2) || '—' }}</span>
+          <span class="text-xs truncate" style="color: var(--text-faint);" :title="`Load 1/5/15: ${selectedNode.metrics?.load1?.toFixed(2) || '—'} / ${selectedNode.metrics?.load5?.toFixed(2) || '—'} / ${selectedNode.metrics?.load15?.toFixed(2) || '—'}`">
+            L1: {{ selectedNode.metrics?.load1?.toFixed(2) || '—' }}
+          </span>
         </div>
       </div>
       <div class="glass-card rounded-2xl p-4">
-        <div class="text-xs" style="color: var(--text-muted);">实时内存占用</div>
+        <div class="flex items-center justify-between text-xs" style="color: var(--text-muted);">
+          <span>实时内存占用</span>
+          <span v-if="typeof selectedNode.metrics?.swap_pct === 'number'" class="font-mono text-[10px]" :class="(selectedNode.metrics.swap_pct || 0) > 50 ? 'text-amber-500' : ''">
+            Swap: {{ selectedNode.metrics.swap_pct.toFixed(0) }}%
+          </span>
+        </div>
         <div class="tabular mt-1 flex items-baseline gap-2 font-mono">
           <span class="text-2xl font-bold" style="color: var(--text-main);">{{ (selectedNode.metrics?.mem_pct || 0).toFixed(1) }}%</span>
           <span class="text-xs" style="color: var(--text-faint);">{{ selectedNode.metrics?.mem_used_gb?.toFixed(1) || 0 }} / {{ selectedNode.host?.mem_total_gb?.toFixed(1) || 0 }} GB</span>
@@ -399,10 +438,12 @@ onMounted(loadNode)
       </div>
     </div>
 
-    <!-- 4 组历史曲线图表 -->
+    <!-- 4 组历史曲线图表（已支持多图十字准星联动与自适应速率） -->
     <div class="grid grid-cols-1 gap-6 lg:grid-cols-2">
       <HistoryChart
         title="CPU & 内存使用率趋势 (%)"
+        connect-group="fp-node-detail"
+        :loading="historyLoading"
         :timestamps="historyPoints.map(p => p.ts)"
         :series="[
           { name: 'CPU', color: '#38bdf8', data: historyPoints.map(p => p.cpu_pct) },
@@ -412,16 +453,20 @@ onMounted(loadNode)
         :max-y="100"
       />
       <HistoryChart
-        title="网络吞吐走势 (KB/s)"
+        title="网络吞吐走势"
+        connect-group="fp-node-detail"
+        :loading="historyLoading"
+        :auto-bytes="true"
         :timestamps="historyPoints.map(p => p.ts)"
         :series="[
-          { name: '上传', color: '#10b981', data: historyPoints.map(p => +(p.net_up_bps / 1024).toFixed(1)) },
-          { name: '下载', color: '#0284c7', data: historyPoints.map(p => +(p.net_dn_bps / 1024).toFixed(1)) }
+          { name: '上传', color: '#10b981', data: historyPoints.map(p => p.net_up_bps) },
+          { name: '下载', color: '#0284c7', data: historyPoints.map(p => p.net_dn_bps) }
         ]"
-        unit=""
       />
       <HistoryChart
         title="各挂载点磁盘使用率趋势 (%)"
+        connect-group="fp-node-detail"
+        :loading="historyLoading"
         :timestamps="historyPoints.map(p => p.ts)"
         :series="diskChartSeries"
         unit="%"
@@ -459,6 +504,8 @@ onMounted(loadNode)
       </HistoryChart>
       <HistoryChart
         title="系统平均负载趋势 (Load 1)"
+        connect-group="fp-node-detail"
+        :loading="historyLoading"
         :timestamps="historyPoints.map(p => p.ts)"
         :series="[
           { name: 'Load 1', color: '#ec4899', data: historyPoints.map(p => p.load1) }

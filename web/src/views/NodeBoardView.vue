@@ -12,6 +12,8 @@ import {
   getDisks,
   isLocalNode,
   maxDisk,
+  relTime,
+  sparklinePath,
   statusMeta,
   toggleDisks,
   visibleDisks,
@@ -19,7 +21,8 @@ import {
 } from '../display'
 import {
   agentRelease,
-  diskEst,
+  copyText,
+  cpuSparklines,
   fetchNodes,
   groups,
   isAdmin,
@@ -27,8 +30,8 @@ import {
   nodes,
   openEditNode,
   openNodeCmd,
+  recentAlertCount,
   restrictedViewer,
-  settings,
   summary,
   upgradeAllNodes,
   upgradeNode,
@@ -44,18 +47,52 @@ const router = useRouter()
 const layout = ref<'grid' | 'table'>('grid')
 const filterGroup = ref('all')
 const search = ref('')
+const sortBy = ref<'default' | 'cpu' | 'mem' | 'disk' | 'net' | 'status'>('default')
+
+const groupCounts = computed(() => {
+  const map: Record<string, number> = {}
+  nodes.value.forEach(n => {
+    const g = n.group_name || '默认'
+    map[g] = (map[g] || 0) + 1
+  })
+  return map
+})
 
 const filteredNodes = computed(() => {
   const q = search.value.trim().toLowerCase()
-  return nodes.value.filter(n => {
+  const list = nodes.value.filter(n => {
     if (filterGroup.value === 'issue' && n.status === 'online') return false
-    if (filterGroup.value !== 'all' && filterGroup.value !== 'issue' && (n.group_name || '默认') !== filterGroup.value) return false
+    if (filterGroup.value === 'online' && n.status !== 'online') return false
+    if (filterGroup.value !== 'all' && filterGroup.value !== 'issue' && filterGroup.value !== 'online' && (n.group_name || '默认') !== filterGroup.value) return false
     if (q) {
       const hay = `${n.name} ${n.private_ip} ${n.public_ip} ${n.host?.hostname || ''}`.toLowerCase()
       if (!hay.includes(q)) return false
     }
     return true
   })
+
+  // 排序
+  if (sortBy.value === 'cpu') {
+    return list.slice().sort((a, b) => (b.metrics?.cpu_pct || 0) - (a.metrics?.cpu_pct || 0))
+  }
+  if (sortBy.value === 'mem') {
+    return list.slice().sort((a, b) => (b.metrics?.mem_pct || 0) - (a.metrics?.mem_pct || 0))
+  }
+  if (sortBy.value === 'disk') {
+    return list.slice().sort((a, b) => maxDisk(b).pct - maxDisk(a).pct)
+  }
+  if (sortBy.value === 'net') {
+    return list.slice().sort((a, b) => {
+      const netA = (a.metrics?.net_up_bps || 0) + (a.metrics?.net_dn_bps || 0)
+      const netB = (b.metrics?.net_up_bps || 0) + (b.metrics?.net_dn_bps || 0)
+      return netB - netA
+    })
+  }
+  if (sortBy.value === 'status') {
+    const weight: Record<string, number> = { offline: 3, unstable: 2, online: 1 }
+    return list.slice().sort((a, b) => (weight[b.status] || 0) - (weight[a.status] || 0))
+  }
+  return list
 })
 
 // Agent 版本徽章：预先按节点算一次，卡片 / 表格 / 升级按钮共用
@@ -92,6 +129,10 @@ function applyQuery() {
   filterGroup.value = typeof g === 'string' && g ? g : 'all'
   const q = route.query.q
   search.value = typeof q === 'string' ? q : ''
+  const s = route.query.sort
+  sortBy.value = typeof s === 'string' && ['default', 'cpu', 'mem', 'disk', 'net', 'status'].includes(s)
+    ? (s as any)
+    : 'default'
   window.setTimeout(() => { applyingQuery = false })
 }
 
@@ -102,10 +143,11 @@ function pushQuery() {
   if (filterGroup.value !== 'all') q.group = filterGroup.value
   const keyword = search.value.trim()
   if (keyword) q.q = keyword
+  if (sortBy.value !== 'default') q.sort = sortBy.value
   router.replace({ query: q }).catch(() => {})
 }
 
-watch([layout, filterGroup, search], pushQuery)
+watch([layout, filterGroup, search, sortBy], pushQuery)
 watch(() => route.query, applyQuery)
 
 onMounted(() => {
@@ -131,10 +173,16 @@ onMounted(() => {
           <span class="tabular font-mono text-3xl font-bold tracking-tight" style="color: var(--text-main);">{{ summary.total }}</span>
           <span class="text-xs" style="color: var(--text-faint);">台节点</span>
         </div>
-        <div class="tabular mt-3 flex items-center gap-3 text-xs font-mono font-medium">
-          <span class="text-emerald-500">● {{ summary.online }} 在线</span>
-          <span v-if="summary.unstable" class="text-amber-500">▲ {{ summary.unstable }} 抖动</span>
-          <span v-if="summary.offline" class="text-rose-500">✕ {{ summary.offline }} 离线</span>
+        <div class="tabular mt-3 flex items-center gap-2 text-xs font-mono font-medium">
+          <button @click="filterGroup = 'online'" class="hover:underline transition text-emerald-500" title="点击快筛在线节点">
+            ● {{ summary.online }} 在线
+          </button>
+          <button v-if="summary.unstable" @click="filterGroup = 'issue'" class="hover:underline transition text-amber-500" title="点击快筛抖动节点">
+            ▲ {{ summary.unstable }} 抖动
+          </button>
+          <button v-if="summary.offline" @click="filterGroup = 'issue'" class="hover:underline transition text-rose-500" title="点击快筛离线节点">
+            ✕ {{ summary.offline }} 离线
+          </button>
         </div>
         <div class="mt-3 flex h-1.5 w-full overflow-hidden rounded-full" style="background-color: var(--track-bg);">
           <div class="bg-emerald-500" :style="{ width: (summary.total ? (summary.online / summary.total) * 100 : 100) + '%' }"></div>
@@ -163,7 +211,7 @@ onMounted(() => {
         </div>
         <div class="mt-3 flex items-center justify-between text-xs" style="color: var(--text-muted);">
           <span>采样间隔: <b class="font-mono" style="color: var(--text-secondary);">2 秒实时</b></span>
-          <span>健康状态: <b class="font-mono text-emerald-500 font-semibold">良好</b></span>
+          <span>Load1 均值: <b class="font-mono text-cyan-500 font-semibold">{{ summary.avgLoad }}</b></span>
         </div>
         <div class="mt-3 h-1.5 w-full overflow-hidden rounded-full" style="background-color: var(--track-bg);">
           <div class="h-full bg-gradient-to-r from-cyan-400 to-blue-500 rounded-full" :style="{ width: summary.avgCpu + '%' }"></div>
@@ -196,22 +244,32 @@ onMounted(() => {
         </div>
       </div>
 
-      <!-- KPI 4 -->
+      <!-- KPI 4：集群负载与告警态势（替代原来的静态防抖参数） -->
       <div class="glass-card rounded-2xl p-5">
         <div class="flex items-center justify-between text-xs font-medium" style="color: var(--text-muted);">
-          <span>弱网防抖 & 存储</span>
-          <span class="glass-sub rounded px-1.5 py-0.5 text-[10px] font-mono font-medium">WAL Mode</span>
+          <span>磁盘最高与告警</span>
+          <router-link to="/alerts" class="text-cyan-500 hover:underline font-mono text-[11px] font-semibold">告警中心 →</router-link>
         </div>
-        <div class="mt-2 flex items-baseline gap-2">
-          <span class="font-mono text-3xl font-bold" style="color: var(--text-main);">{{ settings.offline_grace_sec }}<span class="text-base font-normal" style="color: var(--text-muted);">s</span></span>
-          <span class="text-xs" style="color: var(--text-muted);">离线宽限期</span>
+        <div class="mt-2 flex items-baseline justify-between">
+          <div class="flex items-baseline gap-1.5">
+            <span class="font-mono text-3xl font-bold" :class="summary.maxDiskPct >= 85 ? 'text-rose-500' : 'text-cyan-500'">{{ summary.maxDiskPct }}<span class="text-sm font-normal">%</span></span>
+            <span class="text-xs max-w-[5rem] truncate" style="color: var(--text-muted);" :title="summary.maxDiskNode ? `最高分区所在节点: ${summary.maxDiskNode}` : ''">{{ summary.maxDiskNode || '磁盘峰值' }}</span>
+          </div>
+          <div class="text-right">
+            <span
+              class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-mono font-semibold"
+              :class="recentAlertCount > 0 ? 'bg-rose-500/10 text-rose-500 border border-rose-500/20' : 'bg-emerald-500/10 text-emerald-500 border border-emerald-500/20'"
+            >
+              {{ recentAlertCount > 0 ? `${recentAlertCount} 条告警` : '无未恢复告警' }}
+            </span>
+          </div>
         </div>
         <div class="mt-3 flex items-center justify-between text-xs font-mono" style="color: var(--text-muted);">
-          <span>原始 30s: {{ settings.raw_retain_days }}天</span>
-          <span>聚合 5m: {{ settings.agg_retain_days }}天</span>
+          <span>集群最高挂载盘</span>
+          <span :class="summary.maxDiskPct >= 85 ? 'text-rose-500 font-semibold' : 'text-emerald-500 font-semibold'">{{ summary.maxDiskPct >= 85 ? '需扩容' : '空间充裕' }}</span>
         </div>
-        <div class="mt-2 text-[11px]" style="color: var(--text-muted);">
-          预估 SQLite 磁盘占用: <span class="font-mono font-semibold text-cyan-500">~{{ diskEst.totalMB }} MB</span>
+        <div class="mt-3 h-1.5 w-full overflow-hidden rounded-full" style="background-color: var(--track-bg);">
+          <div class="h-full rounded-full transition-all duration-300" :class="barColor(summary.maxDiskPct)" :style="{ width: summary.maxDiskPct + '%' }"></div>
         </div>
       </div>
     </div>
@@ -227,25 +285,68 @@ onMounted(() => {
     </div>
 
     <!-- 筛选栏与视图切换 -->
-    <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+    <div class="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
       <div class="flex flex-wrap items-center gap-1.5 text-xs">
-        <button @click="filterGroup = 'all'" :class="filterGroup === 'all' ? 'border-cyan-500/30 bg-cyan-500/10 text-cyan-500 dark:text-cyan-400 font-semibold' : 'glass-sub'" class="rounded-xl border px-3 py-1.5 transition" style="border-color: filterGroup === 'all' ? '' : 'var(--sub-glass-border)'; color: filterGroup === 'all' ? '' : 'var(--text-secondary)';">
+        <button
+          @click="filterGroup = 'all'"
+          :class="filterGroup === 'all' ? 'border-cyan-500/30 bg-cyan-500/10 text-cyan-500 dark:text-cyan-400 font-semibold' : 'glass-sub'"
+          class="rounded-xl border px-3 py-1.5 transition"
+          :style="{
+            borderColor: filterGroup === 'all' ? '' : 'var(--sub-glass-border)',
+            color: filterGroup === 'all' ? '' : 'var(--text-secondary)'
+          }"
+        >
           全部节点 ({{ nodes.length }})
         </button>
-        <button v-for="g in groups" :key="g" @click="filterGroup = g" :class="filterGroup === g ? 'border-cyan-500/30 bg-cyan-500/10 text-cyan-500 dark:text-cyan-400 font-semibold' : 'glass-sub'" class="rounded-xl border px-3 py-1.5 transition" style="border-color: filterGroup === g ? '' : 'var(--sub-glass-border)'; color: filterGroup === g ? '' : 'var(--text-secondary)';">
-          {{ g }}
+        <button
+          v-for="g in groups"
+          :key="g"
+          @click="filterGroup = g"
+          :class="filterGroup === g ? 'border-cyan-500/30 bg-cyan-500/10 text-cyan-500 dark:text-cyan-400 font-semibold' : 'glass-sub'"
+          class="rounded-xl border px-3 py-1.5 transition"
+          :style="{
+            borderColor: filterGroup === g ? '' : 'var(--sub-glass-border)',
+            color: filterGroup === g ? '' : 'var(--text-secondary)'
+          }"
+        >
+          {{ g }} ({{ groupCounts[g] || 0 }})
         </button>
-        <button @click="filterGroup = 'issue'" :class="filterGroup === 'issue' ? 'border-rose-500/30 bg-rose-500/10 text-rose-500 font-semibold' : 'glass-sub'" class="rounded-xl border px-3 py-1.5 transition" style="border-color: filterGroup === 'issue' ? '' : 'var(--sub-glass-border)'; color: filterGroup === 'issue' ? '' : 'var(--text-secondary)';">
+        <button
+          @click="filterGroup = 'issue'"
+          :class="filterGroup === 'issue' ? 'border-rose-500/30 bg-rose-500/10 text-rose-500 font-semibold' : 'glass-sub'"
+          class="rounded-xl border px-3 py-1.5 transition"
+          :style="{
+            borderColor: filterGroup === 'issue' ? '' : 'var(--sub-glass-border)',
+            color: filterGroup === 'issue' ? '' : 'var(--text-secondary)'
+          }"
+        >
           ⚠️ 异常与抖动 ({{ summary.unstable + summary.offline }})
         </button>
       </div>
 
-      <div class="flex items-center gap-3">
-        <div class="relative w-full sm:w-56">
+      <div class="flex flex-wrap items-center gap-2.5">
+        <!-- 排序选择器 -->
+        <div class="flex items-center gap-1 text-xs font-mono">
+          <span class="hidden sm:inline" style="color: var(--text-faint);">排序:</span>
+          <select
+            v-model="sortBy"
+            class="glass-sub rounded-xl px-2.5 py-1.5 text-xs font-mono outline-none focus:border-cyan-500"
+            style="color: var(--text-main);"
+          >
+            <option value="default">默认顺序</option>
+            <option value="cpu">按 CPU 降序</option>
+            <option value="mem">按 内存 降序</option>
+            <option value="disk">按 最高磁盘 降序</option>
+            <option value="net">按 实时总网速 降序</option>
+            <option value="status">异常状态优先</option>
+          </select>
+        </div>
+
+        <div class="relative w-full sm:w-52">
           <svg class="absolute left-3 top-2.5 h-3.5 w-3.5" style="color: var(--text-faint);" fill="none" viewBox="0 0 24 24" stroke="currentColor">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/>
           </svg>
-          <input v-model="search" type="text" placeholder="搜索节点、IP 或主机名..." class="glass-sub w-full rounded-xl pl-8 pr-3 py-1.5 text-xs outline-none transition focus:border-cyan-500 focus:ring-1 focus:ring-cyan-500" style="color: var(--text-main);" />
+          <input v-model="search" type="text" placeholder="搜索节点、IP 或主机..." class="glass-sub w-full rounded-xl pl-8 pr-3 py-1.5 text-xs outline-none transition focus:border-cyan-500 focus:ring-1 focus:ring-cyan-500" style="color: var(--text-main);" />
         </div>
 
         <!-- 手动升级：只在界面上点了才下发指令，服务端不做任何自动升级 -->
@@ -276,9 +377,17 @@ onMounted(() => {
       <template v-else>暂无匹配节点，试试清空搜索或切换分组。</template>
     </div>
 
-    <!-- 卡片网格视图 (Grid Mode - 核心毛玻璃卡片) -->
+    <!-- 卡片网格视图 (Grid Mode - 核心毛玻璃卡片，支持顶沿状态指示线与独立浮起质感) -->
     <div v-else-if="layout === 'grid'" class="grid grid-cols-1 gap-5 md:grid-cols-2 lg:grid-cols-3">
-      <div v-for="n in filteredNodes" :key="n.id" @click="openDetail(n)" class="glass-card group relative cursor-pointer overflow-hidden rounded-2xl p-5 hover:-translate-y-1 transition-all" :class="n.status === 'offline' ? 'opacity-65' : ''">
+      <div
+        v-for="n in filteredNodes"
+        :key="n.id"
+        @click="openDetail(n)"
+        class="glass-card fp-node-card group relative cursor-pointer overflow-hidden rounded-2xl p-5.5 hover:-translate-y-1 transition-all"
+        :class="[
+          n.status === 'online' ? 'status-online' : n.status === 'unstable' ? 'status-unstable' : 'status-offline border-rose-500/30'
+        ]"
+      >
         
         <!-- 头部状态行 -->
         <div class="flex items-start justify-between gap-3">
@@ -301,8 +410,19 @@ onMounted(() => {
               </div>
               <!-- 行二：元信息（按整项折行，不会把文字拆断） -->
               <div class="tabular mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs font-mono" style="color: var(--text-muted);">
-                <span>内网 {{ n.private_ip || '—' }}</span>
-                <span v-if="n.public_ip">· <span class="text-cyan-500 font-semibold">{{ n.public_ip }}</span></span>
+                <span
+                  v-if="n.private_ip"
+                  @click.stop="copyText(n.private_ip, '内网 IP 已复制')"
+                  class="cursor-copy hover:text-cyan-500 transition"
+                  title="点击复制内网 IP"
+                >内网 {{ n.private_ip }}</span>
+                <span v-else>内网 —</span>
+                <span
+                  v-if="n.public_ip"
+                  @click.stop="copyText(n.public_ip, '公网 IP 已复制')"
+                  class="cursor-copy hover:underline transition"
+                  title="点击复制公网 IP"
+                >· <span class="text-cyan-500 font-semibold">{{ n.public_ip }}</span></span>
                 <span v-if="n.host?.cpu_cores" class="glass-sub shrink-0 whitespace-nowrap rounded px-1.5 py-0.5 text-[10px]" style="color: var(--text-secondary);">
                   {{ n.host.cpu_cores }}C / {{ Math.round(n.host.mem_total_gb || 0) }}G
                 </span>
@@ -318,7 +438,10 @@ onMounted(() => {
             <span :class="statusMeta(n.status).badgeClass" class="rounded-full px-2.5 py-0.5 text-[11px] font-semibold">
               {{ statusMeta(n.status).label }}
             </span>
-            <span v-if="n.rtt_ms" class="mt-1 font-mono text-[10px]" style="color: var(--text-faint);">RTT {{ n.rtt_ms }}ms</span>
+            <span v-if="n.status !== 'online' && n.last_seen" class="mt-1 font-mono text-[10px] text-rose-400" :title="`上次在线: ${new Date(n.last_seen * 1000).toLocaleString()}`">
+              {{ relTime(n.last_seen) }}
+            </span>
+            <span v-else-if="n.rtt_ms" class="mt-1 font-mono text-[10px]" style="color: var(--text-faint);">RTT {{ n.rtt_ms }}ms</span>
           </div>
         </div>
 
@@ -334,9 +457,9 @@ onMounted(() => {
               <div class="h-2 flex-1 overflow-hidden rounded-full" style="background-color: var(--track-bg);">
                 <div class="h-full rounded-full bg-gradient-to-r transition-all duration-500" :class="barGradient(n.metrics?.cpu_pct || 0)" :style="{ width: (n.metrics?.cpu_pct || 0) + '%' }"></div>
               </div>
-              <!-- 走势微波形 -->
-              <svg class="h-4 w-12 text-cyan-500 stroke-current fill-none stroke-[1.8]" viewBox="0 0 48 16">
-                <path d="M0,12 Q8,14 16,8 T32,6 T48,9"/>
+              <!-- 真实动态 CPU 采样微波形（最近 24 次上报采样） -->
+              <svg class="h-4 w-12 text-cyan-500 stroke-current fill-none stroke-[1.8] overflow-visible" viewBox="0 0 48 16">
+                <path :d="sparklinePath(cpuSparklines[n.id], n.metrics?.cpu_pct || 0)" />
               </svg>
             </div>
           </div>
@@ -479,10 +602,38 @@ onMounted(() => {
                 </div>
               </td>
               <td class="px-5 py-4" style="color: var(--text-muted);">
-                {{ n.private_ip || '—' }}<br><span class="text-cyan-500 font-semibold">{{ n.public_ip || '—' }}</span>
+                <span
+                  v-if="n.private_ip"
+                  @click.stop="copyText(n.private_ip, '内网 IP 已复制')"
+                  class="cursor-copy hover:text-cyan-500 transition"
+                  title="点击复制内网 IP"
+                >{{ n.private_ip }}</span>
+                <span v-else>—</span>
+                <br>
+                <span
+                  v-if="n.public_ip"
+                  @click.stop="copyText(n.public_ip, '公网 IP 已复制')"
+                  class="cursor-copy text-cyan-500 font-semibold hover:underline transition"
+                  title="点击复制公网 IP"
+                >{{ n.public_ip }}</span>
+                <span v-else style="color: var(--text-faint);">—</span>
               </td>
-              <td class="px-5 py-4 font-bold" style="color: var(--text-main);">{{ (n.metrics?.cpu_pct || 0).toFixed(1) }}%</td>
-              <td class="px-5 py-4 font-bold" style="color: var(--text-main);">{{ (n.metrics?.mem_pct || 0).toFixed(1) }}%</td>
+              <td class="px-5 py-4">
+                <div class="flex items-center gap-2">
+                  <span class="font-bold tabular w-12" style="color: var(--text-main);">{{ (n.metrics?.cpu_pct || 0).toFixed(1) }}%</span>
+                  <div class="hidden sm:block h-1.5 w-14 overflow-hidden rounded-full" style="background-color: var(--track-bg);">
+                    <div class="h-full rounded-full bg-gradient-to-r" :class="barGradient(n.metrics?.cpu_pct || 0)" :style="{ width: (n.metrics?.cpu_pct || 0) + '%' }"></div>
+                  </div>
+                </div>
+              </td>
+              <td class="px-5 py-4">
+                <div class="flex items-center gap-2">
+                  <span class="font-bold tabular w-12" style="color: var(--text-main);">{{ (n.metrics?.mem_pct || 0).toFixed(1) }}%</span>
+                  <div class="hidden sm:block h-1.5 w-14 overflow-hidden rounded-full" style="background-color: var(--track-bg);">
+                    <div class="h-full rounded-full bg-gradient-to-r from-purple-400 to-indigo-500" :style="{ width: (n.metrics?.mem_pct || 0) + '%' }"></div>
+                  </div>
+                </div>
+              </td>
               <td class="px-5 py-4">
                 <span style="color: var(--text-secondary);">{{ maxDisk(n).mount }}</span>
                 <span class="ml-1.5 font-bold" :class="maxDisk(n).pct >= 85 ? 'text-rose-500' : 'text-cyan-500'">{{ maxDisk(n).pct.toFixed(0) }}%</span>

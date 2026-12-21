@@ -83,19 +83,52 @@ export function toggleTheme() {
 
 /* --------------------------------- Toast -------------------------------- */
 
-export const toastMsg = ref('')
+export type ToastType = 'success' | 'error' | 'info'
+export const toastState = ref<{ msg: string; type: ToastType }>({ msg: '', type: 'success' })
+export const toastMsg = computed(() => toastState.value.msg)
+let toastTimer: number | null = null
 
-export function toast(msg: string) {
-  toastMsg.value = msg
-  window.setTimeout(() => {
-    if (toastMsg.value === msg) toastMsg.value = ''
-  }, 2400)
+export function toast(msg: string, type: ToastType = 'success') {
+  if (toastTimer !== null) window.clearTimeout(toastTimer)
+  toastState.value = { msg, type }
+  toastTimer = window.setTimeout(() => {
+    toastState.value = { msg: '', type: 'success' }
+    toastTimer = null
+  }, 2600)
 }
 
 export async function copyText(text: string, msg = '已复制到剪贴板') {
   if (!text) return
   const ok = await copyToClipboard(text)
-  toast(ok ? msg : '复制失败，请手动选中文本后按 Ctrl+C')
+  toast(ok ? msg : '复制失败，请手动选中文本后按 Ctrl+C', ok ? 'success' : 'error')
+}
+
+/* ------------------------------- 确认弹窗 ------------------------------- */
+
+export interface ConfirmOptions {
+  title: string
+  message: string
+  confirmText?: string
+  cancelText?: string
+  danger?: boolean
+}
+
+export const confirmState = ref<(ConfirmOptions & { open: boolean }) | null>(null)
+let confirmResolver: ((ok: boolean) => void) | null = null
+
+export function askConfirm(opts: ConfirmOptions): Promise<boolean> {
+  if (confirmResolver) confirmResolver(false)
+  confirmState.value = { ...opts, open: true }
+  return new Promise(resolve => {
+    confirmResolver = resolve
+  })
+}
+
+export function resolveConfirm(ok: boolean) {
+  confirmState.value = null
+  const r = confirmResolver
+  confirmResolver = null
+  r?.(ok)
 }
 
 /* --------------------------------- 节点 --------------------------------- */
@@ -103,7 +136,28 @@ export async function copyText(text: string, msg = '已复制到剪贴板') {
 export const nodes = ref<NodeSnapshot[]>([])
 export const selectedNodeId = ref<number | null>(null)
 export const wsConnected = ref(false)
+/** 每个节点最近 24 次 CPU 采样值（用于看板卡片实时微波形） */
+export const cpuSparklines = ref<Record<number, number[]>>({})
+const MAX_SPARKLINE_POINTS = 24
 let ws: WebSocket | null = null
+
+function recordSparklines(list: NodeSnapshot[]) {
+  const next = { ...cpuSparklines.value }
+  const aliveIds = new Set<number>()
+  for (const n of list) {
+    aliveIds.add(n.id)
+    if (n.status === 'online' && n.metrics) {
+      const prev = next[n.id] ? [...next[n.id]] : []
+      prev.push(Number((n.metrics.cpu_pct || 0).toFixed(1)))
+      if (prev.length > MAX_SPARKLINE_POINTS) prev.splice(0, prev.length - MAX_SPARKLINE_POINTS)
+      next[n.id] = prev
+    }
+  }
+  for (const k of Object.keys(next)) {
+    if (!aliveIds.has(Number(k))) delete next[Number(k)]
+  }
+  cpuSparklines.value = next
+}
 
 export const selectedNode = computed(
   () => nodes.value.find(n => n.id === selectedNodeId.value) || null
@@ -116,7 +170,8 @@ export const groups = computed(() => {
 })
 
 export const summary = computed(() => {
-  let online = 0, unstable = 0, offline = 0, cpuSum = 0, memSum = 0, upSum = 0, dnSum = 0
+  let online = 0, unstable = 0, offline = 0, cpuSum = 0, memSum = 0, upSum = 0, dnSum = 0, loadSum = 0
+  let maxDiskPct = 0, maxDiskNode = ''
   nodes.value.forEach(n => {
     if (n.status === 'online') online++
     else if (n.status === 'unstable') unstable++
@@ -126,17 +181,51 @@ export const summary = computed(() => {
       memSum += n.metrics.mem_pct
       upSum += n.metrics.net_up_bps
       dnSum += n.metrics.net_dn_bps
+      loadSum += n.metrics.load1 || 0
+    }
+    const ds = n.metrics?.disks?.length ? n.metrics.disks : (n.host?.disks || [])
+    for (const d of ds) {
+      if (d.pct > maxDiskPct) {
+        maxDiskPct = d.pct
+        maxDiskNode = n.name
+      }
     }
   })
   const avgCpu = online ? (cpuSum / online).toFixed(1) : '0.0'
   const avgMem = online ? (memSum / online).toFixed(1) : '0.0'
+  const avgLoad = online ? (loadSum / online).toFixed(2) : '0.00'
   const healthPct = nodes.value.length ? Math.round((online / nodes.value.length) * 100) : 100
-  return { total: nodes.value.length, online, unstable, offline, avgCpu, avgMem, upSum, dnSum, healthPct }
+  return {
+    total: nodes.value.length,
+    online,
+    unstable,
+    offline,
+    avgCpu,
+    avgMem,
+    avgLoad,
+    upSum,
+    dnSum,
+    healthPct,
+    maxDiskPct: Number(maxDiskPct.toFixed(1)),
+    maxDiskNode
+  }
+})
+
+/** 近 24 小时活跃告警数量（不含 recover / notify） */
+export const recentAlertCount = computed(() => {
+  const cut = Math.floor(Date.now() / 1000) - 86400
+  let count = 0
+  for (const e of events.value) {
+    if (e.created_at < cut || e.kind === 'recover' || e.kind === 'notify') continue
+    if (e.severity === 'error' || e.severity === 'warning') count++
+  }
+  return count
 })
 
 export async function fetchNodes() {
   const res = await api<{ nodes: NodeSnapshot[] }>('/api/nodes')
   nodes.value = res.nodes || []
+  recordSparklines(nodes.value)
   ensureDefaultSelection()
 }
 
@@ -160,16 +249,22 @@ export const historyRange = ref<HistoryRange>('24h')
 export const historySource = ref('30s')
 export const historyPoints = ref<HistoryPoint[]>([])
 export const historyLoadedFor = ref<number | null>(null)
+export const historyLoading = ref(false)
 export const hiddenDiskMounts = ref<Record<string, boolean>>({})
 
-export async function fetchHistory() {
+export async function fetchHistory(silent = false) {
   if (!selectedNodeId.value) return
-  const res = await api<{ points: HistoryPoint[]; source: string }>(
-    `/api/nodes/${selectedNodeId.value}/history?range=${historyRange.value}`
-  )
-  historyPoints.value = res.points || []
-  historySource.value = res.source || '30s'
-  historyLoadedFor.value = selectedNodeId.value
+  if (!silent) historyLoading.value = true
+  try {
+    const res = await api<{ points: HistoryPoint[]; source: string }>(
+      `/api/nodes/${selectedNodeId.value}/history?range=${historyRange.value}`
+    )
+    historyPoints.value = res.points || []
+    historySource.value = res.source || '30s'
+    historyLoadedFor.value = selectedNodeId.value
+  } finally {
+    if (!silent) historyLoading.value = false
+  }
 }
 
 export function resetHistoryCache() {
@@ -361,7 +456,7 @@ function markUpgrading(n: NodeSnapshot, target: { version: string; build: string
     window.setTimeout(() => {
       if (upgradingNodes.value[n.id]?.version === target.version) {
         delete upgradingNodes.value[n.id]
-        toast(`v${target.version} 未在 5 分钟内确认，请到告警中心查看结果（下载慢、sha256 不符或进程未重启都可能）`)
+        toast(`v${target.version} 未在 5 分钟内确认，请到告警中心查看结果（下载慢、sha256 不符或进程未重启都可能）`, 'info')
       }
       upgradeTimeouts.delete(n.id)
     }, UPGRADE_CONFIRM_MS)
@@ -404,7 +499,7 @@ export async function upgradeNode(n: NodeSnapshot) {
   const rel = agentRelease.value
   const target = rel?.version
   if (!target) {
-    toast('还没拿到服务器上的 Agent 版本，请先确认 data/bin 里有二进制（make build-agents）')
+    toast('还没拿到服务器上的 Agent 版本，请先确认 data/bin 里有二进制（make build-agents）', 'error')
     return
   }
   const from = n.host?.agent_version
@@ -414,16 +509,21 @@ export async function upgradeNode(n: NodeSnapshot) {
   const head = sameVersion
     ? `「${n.name}」已经是 v${target}，但服务器上有更新编译的构建${rel?.build_time ? `（${rel.build_time}）` : ''}，要重刷吗？`
     : `确认把节点「${n.name}」的 Agent 从 ${from} 升级到 v${target}？`
-  if (!confirm(`${head}\n\n节点会自己下载、校验 sha256、替换二进制并重启（约 10 秒指标中断）；失败会保留旧版本继续跑，成功与失败都写入告警中心。`)) return
+  const ok = await askConfirm({
+    title: sameVersion ? '重刷 Agent 构建' : '升级节点 Agent',
+    message: `${head}\n\n节点会自己下载、校验 sha256、替换二进制并重启（约 10 秒指标中断）；失败会保留旧版本继续跑，成功与失败都写入告警中心。`,
+    confirmText: sameVersion ? '确认重刷' : `升级到 v${target}`
+  })
+  if (!ok) return
   try {
     const res = await api<{ target_version: string; target_build_time?: string }>(`/api/nodes/${n.id}/upgrade`, { method: 'POST' })
     markUpgrading(n, {
       version: res.target_version || target,
       build: res.target_build_time || rel?.build_time || ''
     })
-    toast(`已向「${n.name}」下发 v${res.target_version || target} 升级指令，等待节点下载重启`)
+    toast(`已向「${n.name}」下发 v${res.target_version || target} 升级指令，等待节点下载重启`, 'info')
   } catch (e: any) {
-    toast(`升级下发失败：${e?.message || e}`)
+    toast(`升级下发失败：${e?.message || e}`, 'error')
   }
 }
 
@@ -432,10 +532,15 @@ export async function upgradeAllNodes() {
   const target = agentRelease.value?.version
   const list = upgradeableNodes.value
   if (!list.length) {
-    toast('没有需要升级的节点')
+    toast('没有需要升级的节点', 'info')
     return
   }
-  if (!confirm(`确认把 ${list.length} 个节点升级到 v${target}？\n\n服务端逐个下发指令（间隔 5 秒）以免打爆出口带宽，每个节点独立下载与重启，结果写入告警中心。`)) return
+  const ok = await askConfirm({
+    title: '批量升级 Agent',
+    message: `确认把 ${list.length} 个节点升级到 v${target}？\n\n服务端逐个下发指令（间隔 5 秒）以免打爆出口带宽，每个节点独立下载与重启，结果写入告警中心。`,
+    confirmText: `升级全部 (${list.length})`
+  })
+  if (!ok) return
   upgradingAll.value = true
   try {
     const res = await api<{
@@ -453,7 +558,7 @@ export async function upgradeAllNodes() {
     const skipped = res.skipped?.length || 0
     toast(`已向 ${(res.dispatched || []).length} 个节点下发 v${t} 升级指令${skipped ? `，${skipped} 个已跳过` : ''}`)
   } catch (e: any) {
-    toast(`批量升级失败：${e?.message || e}`)
+    toast(`批量升级失败：${e?.message || e}`, 'error')
   } finally {
     upgradingAll.value = false
   }
@@ -549,13 +654,19 @@ export async function saveRule() {
 }
 
 export async function removeRule(rule: AlertRule) {
-  if (!window.confirm(`确定删除规则「${rule.name}」？删除后不可恢复。`)) return
+  const ok = await askConfirm({
+    title: '删除告警规则',
+    message: `确定删除规则「${rule.name}」？删除后不可恢复。`,
+    confirmText: '确认删除',
+    danger: true
+  })
+  if (!ok) return
   try {
     await api(`/api/alerts/rules/${rule.id}`, { method: 'DELETE' })
     await fetchAlerts().catch(() => {})
     toast('规则已删除')
   } catch (e: any) {
-    toast(e?.message || '删除失败')
+    toast(e?.message || '删除失败', 'error')
   }
 }
 
@@ -565,7 +676,7 @@ export async function saveSettings() {
       snapshotSettings()
       toast('系统设置已保存并立即生效')
     },
-    (e: any) => toast(e?.message || '保存失败')
+    (e: any) => toast(e?.message || '保存失败', 'error')
   )
 }
 
@@ -659,7 +770,7 @@ export async function testNotify(channel: NotifyChannel) {
 
 export async function addUser() {
   if (!newUser.value.username.trim() || newUser.value.password.length < 6) {
-    toast('用户名不能为空且密码至少 6 位')
+    toast('用户名不能为空且密码至少 6 位', 'error')
     return
   }
   try {
@@ -668,18 +779,24 @@ export async function addUser() {
     await fetchUsers()
     toast('团队成员已添加（默认可见全部分组）')
   } catch (e: any) {
-    toast(e?.message || '添加成员失败')
+    toast(e?.message || '添加成员失败', 'error')
   }
 }
 
 export async function deleteUser(u: User) {
-  if (!confirm(`确认删除成员「${u.username}」？`)) return
+  const ok = await askConfirm({
+    title: '删除团队成员',
+    message: `确认删除成员「${u.username}」？其已登录会话将立即失效。`,
+    confirmText: '确认删除',
+    danger: true
+  })
+  if (!ok) return
   try {
     await api(`/api/users/${u.id}`, { method: 'DELETE' })
     await fetchUsers()
     toast('成员已删除')
   } catch (e: any) {
-    toast(e?.message || '删除成员失败')
+    toast(e?.message || '删除成员失败', 'error')
   }
 }
 
@@ -804,7 +921,7 @@ export async function setUserRole(u: User, role: 'admin' | 'viewer') {
     patchUser(res.user)
     toast(`「${u.username}」角色已改为 ${role === 'admin' ? '管理员' : '只读'}`)
   } catch (e: any) {
-    toast(e?.message || '角色切换失败')
+    toast(e?.message || '角色切换失败', 'error')
   }
 }
 
@@ -817,7 +934,7 @@ export async function setUserAllowAll(u: User, allowAll: boolean) {
     patchUser(res.user)
     toast(allowAll ? `「${u.username}」可见全部节点` : `「${u.username}」改为按分组授权`)
   } catch (e: any) {
-    toast(e?.message || '权限保存失败')
+    toast(e?.message || '权限保存失败', 'error')
   }
 }
 
@@ -832,7 +949,7 @@ export async function toggleUserGroup(u: User, group: string) {
     })
     patchUser(res.user)
   } catch (e: any) {
-    toast(e?.message || '分组授权保存失败')
+    toast(e?.message || '分组授权保存失败', 'error')
   }
 }
 
@@ -869,7 +986,7 @@ export async function createNode() {
 export async function copyCmd() {
   if (!createdCmd.value) return
   const ok = await copyToClipboard(createdCmd.value)
-  toast(ok ? '安装命令已复制到剪贴板' : '复制失败，请手动选中命令后按 Ctrl+C')
+  toast(ok ? '安装命令已复制到剪贴板' : '复制失败，请手动选中命令后按 Ctrl+C', ok ? 'success' : 'error')
 }
 
 export function openEditNode(n: NodeSnapshot) {
@@ -910,7 +1027,13 @@ export async function saveEditNode() {
 
 /** 删除节点，返回是否删除的是当前正在查看的节点 */
 export async function deleteNode(n: NodeSnapshot) {
-  if (!confirm(`确认删除节点「${n.name}」及其所有历史监控数据？`)) return false
+  const ok = await askConfirm({
+    title: '删除节点',
+    message: `确认删除节点「${n.name}」及其所有历史监控数据？此操作不可撤销。`,
+    confirmText: '确认删除',
+    danger: true
+  })
+  if (!ok) return false
   const wasSelected = selectedNodeId.value === n.id
   await api(`/api/nodes/${n.id}`, { method: 'DELETE' })
   if (wasSelected) {
@@ -949,6 +1072,7 @@ function connectWS() {
           ...n,
           token: n.token || tokenById.get(n.id)
         }))
+        recordSparklines(nodes.value)
       }
     } catch {}
   }
@@ -1000,6 +1124,7 @@ export async function doLogout() {
   closeWS()
   user.value = null
   nodes.value = []
+  cpuSparklines.value = {}
   selectedNodeId.value = null
   resetHistoryCache()
 }
