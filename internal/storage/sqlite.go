@@ -122,15 +122,16 @@ func normalizeGroupList(groups []string) []string {
 }
 
 type NodeRecord struct {
-	ID        int64              `json:"id"`
-	Name      string             `json:"name"`
-	GroupName string             `json:"group_name"`
-	Token     string             `json:"token"`
-	PrivateIP string             `json:"private_ip"`
-	PublicIP  string             `json:"public_ip"`
-	Host      *protocol.HostInfo `json:"host,omitempty"`
-	LastSeen  int64              `json:"last_seen"`
-	CreatedAt int64              `json:"created_at"`
+	ID           int64              `json:"id"`
+	Name         string             `json:"name"`
+	GroupName    string             `json:"group_name"`
+	Token        string             `json:"token"`
+	PrivateIP    string             `json:"private_ip"`
+	PublicIP     string             `json:"public_ip"`
+	ProbeEnabled bool               `json:"probe_enabled"`
+	Host         *protocol.HostInfo `json:"host,omitempty"`
+	LastSeen     int64              `json:"last_seen"`
+	CreatedAt    int64              `json:"created_at"`
 }
 
 type AlertRule struct {
@@ -253,6 +254,31 @@ func (s *Store) migrate() error {
 			key TEXT PRIMARY KEY,
 			value TEXT NOT NULL
 		);`,
+		`CREATE TABLE IF NOT EXISTS ping_raw (
+			node_id INTEGER NOT NULL,
+			target_id TEXT NOT NULL,
+			ts INTEGER NOT NULL,
+			sent INTEGER NOT NULL,
+			recv INTEGER NOT NULL,
+			rtt_avg_ms REAL,
+			rtt_min_ms REAL,
+			rtt_max_ms REAL,
+			err TEXT NOT NULL DEFAULT '',
+			PRIMARY KEY (node_id, target_id, ts)
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_ping_raw_node_ts ON ping_raw(node_id, ts);`,
+		`CREATE TABLE IF NOT EXISTS ping_5m (
+			node_id INTEGER NOT NULL,
+			target_id TEXT NOT NULL,
+			ts INTEGER NOT NULL,
+			sent INTEGER NOT NULL,
+			recv INTEGER NOT NULL,
+			rtt_avg_ms REAL,
+			rtt_min_ms REAL,
+			rtt_max_ms REAL,
+			PRIMARY KEY (node_id, target_id, ts)
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_ping_5m_node_ts ON ping_5m(node_id, ts);`,
 	}
 	for _, stmt := range stmts {
 		if _, err := s.db.Exec(stmt); err != nil {
@@ -272,6 +298,10 @@ func (s *Store) migrate() error {
 		return fmt.Errorf("migrate column failed: %w", err)
 	}
 	if err := s.ensureColumn("users", "allowed_groups", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return fmt.Errorf("migrate column failed: %w", err)
+	}
+	// 节点级三网探测开关（默认关闭，升级后不产生额外探测流量）
+	if err := s.ensureColumn("nodes", "probe_enabled", "INTEGER NOT NULL DEFAULT 0"); err != nil {
 		return fmt.Errorf("migrate column failed: %w", err)
 	}
 
@@ -296,6 +326,10 @@ func (s *Store) migrate() error {
 		"public_ip_probe":       "true",
 		"public_ip_source":      "",
 		"agent_github_repo":     defaultAgentGitHubRepo,
+		"probe_interval_sec":    "300",
+		"probe_count":           "4",
+		"probe_timeout_ms":      "2000",
+		"probe_targets_json":    defaultProbeTargetsJSON(),
 	}
 	for k, v := range defaults {
 		_, _ = s.db.Exec(`INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)`, k, v)
@@ -587,7 +621,7 @@ func (s *Store) CreateNode(name, group string) (*NodeRecord, error) {
 }
 
 func (s *Store) ListNodes() ([]NodeRecord, error) {
-	rows, err := s.db.Query(`SELECT id, name, group_name, token, private_ip, public_ip, host_json, last_seen, created_at FROM nodes ORDER BY group_name ASC, name ASC`)
+	rows, err := s.db.Query(`SELECT id, name, group_name, token, private_ip, public_ip, probe_enabled, host_json, last_seen, created_at FROM nodes ORDER BY group_name ASC, name ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -595,10 +629,12 @@ func (s *Store) ListNodes() ([]NodeRecord, error) {
 	var list []NodeRecord
 	for rows.Next() {
 		var n NodeRecord
+		var probeEn int
 		var hostJSON string
-		if err := rows.Scan(&n.ID, &n.Name, &n.GroupName, &n.Token, &n.PrivateIP, &n.PublicIP, &hostJSON, &n.LastSeen, &n.CreatedAt); err != nil {
+		if err := rows.Scan(&n.ID, &n.Name, &n.GroupName, &n.Token, &n.PrivateIP, &n.PublicIP, &probeEn, &hostJSON, &n.LastSeen, &n.CreatedAt); err != nil {
 			return nil, err
 		}
+		n.ProbeEnabled = probeEn != 0
 		if hostJSON != "" {
 			var h protocol.HostInfo
 			if json.Unmarshal([]byte(hostJSON), &h) == nil {
@@ -639,12 +675,14 @@ func (s *Store) EnsureLocalNode(name, group string) (*NodeRecord, error) {
 
 func (s *Store) GetNodeByToken(token string) (*NodeRecord, error) {
 	var n NodeRecord
+	var probeEn int
 	var hostJSON string
-	err := s.db.QueryRow(`SELECT id, name, group_name, token, private_ip, public_ip, host_json, last_seen, created_at FROM nodes WHERE token = ?`, token).
-		Scan(&n.ID, &n.Name, &n.GroupName, &n.Token, &n.PrivateIP, &n.PublicIP, &hostJSON, &n.LastSeen, &n.CreatedAt)
+	err := s.db.QueryRow(`SELECT id, name, group_name, token, private_ip, public_ip, probe_enabled, host_json, last_seen, created_at FROM nodes WHERE token = ?`, token).
+		Scan(&n.ID, &n.Name, &n.GroupName, &n.Token, &n.PrivateIP, &n.PublicIP, &probeEn, &hostJSON, &n.LastSeen, &n.CreatedAt)
 	if err != nil {
 		return nil, err
 	}
+	n.ProbeEnabled = probeEn != 0
 	if hostJSON != "" {
 		var h protocol.HostInfo
 		if json.Unmarshal([]byte(hostJSON), &h) == nil {
@@ -657,12 +695,14 @@ func (s *Store) GetNodeByToken(token string) (*NodeRecord, error) {
 // GetNodeByID 按 ID 读取节点（用于分组查看权限的服务端校验）。
 func (s *Store) GetNodeByID(id int64) (*NodeRecord, error) {
 	var n NodeRecord
+	var probeEn int
 	var hostJSON string
-	err := s.db.QueryRow(`SELECT id, name, group_name, token, private_ip, public_ip, host_json, last_seen, created_at FROM nodes WHERE id = ?`, id).
-		Scan(&n.ID, &n.Name, &n.GroupName, &n.Token, &n.PrivateIP, &n.PublicIP, &hostJSON, &n.LastSeen, &n.CreatedAt)
+	err := s.db.QueryRow(`SELECT id, name, group_name, token, private_ip, public_ip, probe_enabled, host_json, last_seen, created_at FROM nodes WHERE id = ?`, id).
+		Scan(&n.ID, &n.Name, &n.GroupName, &n.Token, &n.PrivateIP, &n.PublicIP, &probeEn, &hostJSON, &n.LastSeen, &n.CreatedAt)
 	if err != nil {
 		return nil, err
 	}
+	n.ProbeEnabled = probeEn != 0
 	if hostJSON != "" {
 		var h protocol.HostInfo
 		if json.Unmarshal([]byte(hostJSON), &h) == nil {
@@ -697,6 +737,8 @@ func (s *Store) UpdateNodeMeta(id int64, name, group string) error {
 func (s *Store) DeleteNode(id int64) error {
 	_, _ = s.db.Exec(`DELETE FROM metrics_raw WHERE node_id = ?`, id)
 	_, _ = s.db.Exec(`DELETE FROM metrics_5m WHERE node_id = ?`, id)
+	_, _ = s.db.Exec(`DELETE FROM ping_raw WHERE node_id = ?`, id)
+	_, _ = s.db.Exec(`DELETE FROM ping_5m WHERE node_id = ?`, id)
 	_, err := s.db.Exec(`DELETE FROM nodes WHERE id = ?`, id)
 	return err
 }
@@ -876,6 +918,12 @@ func (s *Store) CleanupExpired(rawRetainDays, aggRetainDays int) error {
 	if _, err := s.db.Exec(`DELETE FROM metrics_5m WHERE ts < ?`, aggCutoff); err != nil {
 		return err
 	}
+	if _, err := s.db.Exec(`DELETE FROM ping_raw WHERE ts < ?`, rawCutoff); err != nil {
+		return err
+	}
+	if _, err := s.db.Exec(`DELETE FROM ping_5m WHERE ts < ?`, aggCutoff); err != nil {
+		return err
+	}
 	_, _ = s.db.Exec(`DELETE FROM sessions WHERE expires_at < ?`, now)
 	_, _ = s.db.Exec(`DELETE FROM alert_events WHERE created_at < ?`, now-30*86400)
 	return nil
@@ -986,11 +1034,15 @@ func normalizeGitHubRepo(v string) string {
 
 func (s *Store) GetSettings() (protocol.SystemSettings, error) {
 	out := protocol.SystemSettings{
-		OfflineGraceSec: 60,
-		RawRetainDays:   7,
-		AggRetainDays:   90,
-		PublicIPProbe:   true,
-		WecomAppToUser:  "@all",
+		OfflineGraceSec:  60,
+		RawRetainDays:    7,
+		AggRetainDays:    90,
+		PublicIPProbe:    true,
+		WecomAppToUser:   "@all",
+		ProbeIntervalSec: 300,
+		ProbeCount:       4,
+		ProbeTimeoutMs:   2000,
+		ProbeTargets:     DefaultProbeTargets(),
 	}
 	rows, err := s.db.Query(`SELECT key, value FROM settings`)
 	if err != nil {
@@ -1050,6 +1102,20 @@ func (s *Store) GetSettings() (protocol.SystemSettings, error) {
 			out.PublicIPSource = strings.TrimSpace(v)
 		case "agent_github_repo":
 			out.AgentGitHubRepo = normalizeGitHubRepo(v)
+		case "probe_interval_sec":
+			if n, err := strconv.Atoi(v); err == nil && n >= 15 {
+				out.ProbeIntervalSec = n
+			}
+		case "probe_count":
+			if n, err := strconv.Atoi(v); err == nil && n >= 1 && n <= 10 {
+				out.ProbeCount = n
+			}
+		case "probe_timeout_ms":
+			if n, err := strconv.Atoi(v); err == nil && n >= 200 && n <= 10000 {
+				out.ProbeTimeoutMs = n
+			}
+		case "probe_targets_json":
+			out.ProbeTargets = decodeProbeTargets(v)
 		}
 	}
 	return out, nil
@@ -1065,6 +1131,22 @@ func (s *Store) SaveSettings(cfg protocol.SystemSettings) error {
 	if cfg.AggRetainDays < 1 {
 		cfg.AggRetainDays = 7
 	}
+	if cfg.ProbeIntervalSec < 15 {
+		cfg.ProbeIntervalSec = 300
+	} else if cfg.ProbeIntervalSec > 3600 {
+		cfg.ProbeIntervalSec = 3600
+	}
+	if cfg.ProbeCount < 1 {
+		cfg.ProbeCount = 4
+	} else if cfg.ProbeCount > 10 {
+		cfg.ProbeCount = 10
+	}
+	if cfg.ProbeTimeoutMs < 200 {
+		cfg.ProbeTimeoutMs = 2000
+	} else if cfg.ProbeTimeoutMs > 10000 {
+		cfg.ProbeTimeoutMs = 10000
+	}
+	cfg.ProbeTargets = normalizeProbeTargets(cfg.ProbeTargets)
 	// webhook / 密钥经常是粘贴进来的，带尾部空格会让签名和请求体默默出错
 	cfg.WebhookURL = strings.TrimSpace(cfg.WebhookURL)
 	cfg.FeishuWebhook = strings.TrimSpace(cfg.FeishuWebhook)
@@ -1101,6 +1183,10 @@ func (s *Store) SaveSettings(cfg protocol.SystemSettings) error {
 		"agent_github_repo":     normalizeGitHubRepo(cfg.AgentGitHubRepo),
 		"notify_rich_text":      strconv.FormatBool(cfg.NotifyRichText),
 		"notify_panel_url":      cfg.NotifyPanelURL,
+		"probe_interval_sec":    strconv.Itoa(cfg.ProbeIntervalSec),
+		"probe_count":           strconv.Itoa(cfg.ProbeCount),
+		"probe_timeout_ms":      strconv.Itoa(cfg.ProbeTimeoutMs),
+		"probe_targets_json":    encodeProbeTargets(cfg.ProbeTargets),
 	}
 	for k, v := range pairs {
 		if _, err := s.db.Exec(`INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`, k, v); err != nil {

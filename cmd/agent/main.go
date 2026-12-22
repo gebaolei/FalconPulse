@@ -18,6 +18,7 @@ import (
 
 	"falconpulse/internal/buildinfo"
 	"falconpulse/internal/collector"
+	"falconpulse/internal/netprobe"
 	"falconpulse/internal/protocol"
 	"falconpulse/internal/selfupdate"
 
@@ -160,6 +161,18 @@ func runSession(ctx context.Context, wsURL, serverBase, token string, interval t
 
 	// upgradeCh 接服务端主动下发的升级指令（只有界面上点了“升级”才会有）
 	upgradeCh := make(chan protocol.UpgradeCmd, 1)
+	// pingOutCh 汇聚探测结果，统一由主循环串行写 WS，避免 gorilla/websocket 并发写
+	pingOutCh := make(chan []protocol.PingResult, 8)
+	probeCtx, cancelProbe := context.WithCancel(ctx)
+	defer cancelProbe()
+	probeRunner := netprobe.NewRunner(func(results []protocol.PingResult) {
+		select {
+		case pingOutCh <- results:
+		default:
+			log.Printf("探测结果上报队列已满，丢弃本轮 %d 条记录", len(results))
+		}
+	})
+	go probeRunner.Run(probeCtx)
 
 	readErrCh := make(chan error, 1)
 	go func() {
@@ -187,7 +200,14 @@ func runSession(ctx context.Context, wsURL, serverBase, token string, interval t
 					log.Printf("升级指令己在排队，忽略重复下发")
 				}
 			case protocol.MsgConfig:
-				log.Printf("收到配置更新（当前版本只记录）")
+				if env.Config != nil {
+					probeRunner.UpdateConfig(*env.Config)
+					if env.Config.Enabled {
+						log.Printf("探测配置已更新：启用（%d 个目标，间隔 %ds，每轮 %d 包）", len(env.Config.Targets), env.Config.IntervalSec, env.Config.Count)
+					} else {
+						log.Printf("探测配置已更新：关闭")
+					}
+				}
 			default:
 				// 新版服务端可能下发旧 Agent 不认的消息，记录下来便于版本错配时排查
 				log.Printf("收到未处理的消息类型: %s", env.Type)
@@ -217,6 +237,13 @@ func runSession(ctx context.Context, wsURL, serverBase, token string, interval t
 		case cmd := <-upgradeCh:
 			// 手动升级：下载在独立协程里跑，采集与心跳不中断；成功后进程退出或自举
 			go startUpgrade(conn, serverBase, cmd)
+		case results := <-pingOutCh:
+			if err := writeJSON(conn, protocol.Envelope{
+				Type:        protocol.MsgPing,
+				PingResults: results,
+			}); err != nil {
+				return err
+			}
 		case <-pingTicker.C:
 			_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
 			if err := conn.WriteMessage(websocket.PingMessage, nil); err != nil {

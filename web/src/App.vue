@@ -401,6 +401,16 @@ onBeforeUnmount(() => {
             <span class="font-medium" style="color: var(--text-secondary);">分组标签</span>
             <input v-model="editNodeForm.group_name" type="text" placeholder="例如 海外 / 国内" class="glass-sub w-full rounded-xl px-3.5 py-2.5 font-mono outline-none focus:border-cyan-500" style="color: var(--text-main);" />
           </label>
+          <div class="glass-sub flex items-center justify-between gap-3 rounded-xl px-3.5 py-3">
+            <div>
+              <div class="font-semibold" style="color: var(--text-main);">开启三网延迟与丢包探测</div>
+              <div class="mt-0.5 text-[11px]" style="color: var(--text-muted);">启用后按「系统设置 → 采集与网络」中的目标定时探测（需新版 Agent，本机自监控直接生效）。</div>
+            </div>
+            <label class="relative inline-flex shrink-0 cursor-pointer items-center">
+              <input v-model="editNodeForm.probe_enabled" type="checkbox" class="peer sr-only" />
+              <div class="peer h-6 w-11 rounded-full bg-slate-300 after:absolute after:left-[2px] after:top-[2px] after:h-5 after:w-5 after:rounded-full after:bg-white after:transition-all peer-checked:bg-cyan-500 peer-checked:after:translate-x-full dark:bg-slate-800"></div>
+            </label>
+          </div>
           <p v-if="editErr" class="text-xs font-semibold text-rose-500">{{ editErr }}</p>
         </div>
 

@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unicode"
@@ -24,6 +25,7 @@ import (
 	"falconpulse/internal/buildinfo"
 	"falconpulse/internal/collector"
 	"falconpulse/internal/hub"
+	"falconpulse/internal/netprobe"
 	"falconpulse/internal/notify"
 	"falconpulse/internal/protocol"
 	"falconpulse/internal/release"
@@ -50,6 +52,11 @@ type Server struct {
 
 	// upgrades 手动升级在途状态（只在管理员点“升级”时写入）
 	upgrades *upgradeTracker
+
+	// 本机自监控节点的三网探测调度器
+	selfMu     sync.Mutex
+	selfNodeID int64
+	selfProbe  *netprobe.Runner
 }
 
 func main() {
@@ -119,6 +126,7 @@ func main() {
 	mux.HandleFunc("PUT /api/nodes/{id}", srv.requireAdmin(srv.handleUpdateNode))
 	mux.HandleFunc("DELETE /api/nodes/{id}", srv.requireAdmin(srv.handleDeleteNode))
 	mux.HandleFunc("GET /api/nodes/{id}/history", srv.requireAuth(srv.handleNodeHistory))
+	mux.HandleFunc("GET /api/nodes/{id}/ping-history", srv.requireAuth(srv.handleNodePingHistory))
 
 	// 手动升级 Agent（仅 Admin，服务端不做任何自动升级）
 	mux.HandleFunc("POST /api/nodes/{id}/upgrade", srv.requireAdmin(srv.handleUpgradeAgent))
@@ -311,9 +319,12 @@ func (s *Server) handleAgentWS(w http.ResponseWriter, r *http.Request) {
 	remotePubIP := extractPublicIP(r)
 	s.hub.SetConnected(node.ID, true, remotePubIP)
 	defer s.hub.SetConnected(node.ID, false, "")
-	// 注册连接，服务端才能主动下发手动升级指令
+	// 注册连接，服务端才能主动下发手动升级指令与探测配置
 	agent := s.hub.RegisterAgent(node.ID, conn)
 	defer s.hub.UnregisterAgent(node.ID, agent)
+
+	// 连接建立后立即下发最新探测配置
+	s.pushProbeConfig(node.ID)
 
 	// 强心跳读超时（跨境半开连接防护）
 	_ = conn.SetReadDeadline(time.Now().Add(35 * time.Second))
@@ -331,8 +342,11 @@ func (s *Server) handleAgentWS(w http.ResponseWriter, r *http.Request) {
 		switch env.Type {
 		case protocol.MsgHello:
 			s.hub.UpdateHost(node.ID, env.Host, remotePubIP)
+			s.pushProbeConfig(node.ID)
 		case protocol.MsgMetrics:
 			s.hub.UpdateMetrics(node.ID, node.Name, env.Metrics)
+		case protocol.MsgPing:
+			go s.hub.RecordPingResults(node.ID, env.PingResults)
 		}
 	}
 }
@@ -418,8 +432,9 @@ func (s *Server) handleUpdateNode(w http.ResponseWriter, r *http.Request, u *sto
 		return
 	}
 	var body struct {
-		Name      string `json:"name"`
-		GroupName string `json:"group_name"`
+		Name         string `json:"name"`
+		GroupName    string `json:"group_name"`
+		ProbeEnabled *bool  `json:"probe_enabled"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || strings.TrimSpace(body.Name) == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "节点名称不能为空"})
@@ -433,6 +448,14 @@ func (s *Server) handleUpdateNode(w http.ResponseWriter, r *http.Request, u *sto
 	if err := s.store.UpdateNodeMeta(id, name, group); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
+	}
+	if body.ProbeEnabled != nil {
+		if err := s.store.SetNodeProbeEnabled(id, *body.ProbeEnabled); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		s.pushProbeConfig(id)
+		go s.hub.RefreshProbeCache()
 	}
 	s.hub.SetNodeName(id, name)
 	s.hub.BroadcastNow()
@@ -483,6 +506,121 @@ func (s *Server) handleNodeHistory(w http.ResponseWriter, r *http.Request, u *st
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"points": pts, "source": source})
+}
+
+func (s *Server) handleNodePingHistory(w http.ResponseWriter, r *http.Request, u *storage.User) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid id"})
+		return
+	}
+	if s.denyIfNoAccess(w, u, id) {
+		return
+	}
+	node, err := s.store.GetNodeByID(id)
+	if err != nil || node == nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "节点不存在"})
+		return
+	}
+	var since int64 = 24 * 3600
+	switch r.URL.Query().Get("range") {
+	case "1h":
+		since = 3600
+	case "6h":
+		since = 6 * 3600
+	case "24h":
+		since = 24 * 3600
+	case "7d":
+		since = 7 * 24 * 3600
+	case "30d":
+		since = 30 * 24 * 3600
+	case "90d":
+		since = 90 * 24 * 3600
+	}
+	pts, source, err := s.store.QueryPingHistory(id, since)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	cfg, _ := s.store.GetSettings()
+	targets := make([]protocol.ProbeTarget, 0, len(cfg.ProbeTargets))
+	for _, t := range cfg.ProbeTargets {
+		if t.Enabled {
+			targets = append(targets, t)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"probe_enabled": node.ProbeEnabled,
+		"targets":       targets,
+		"points":        pts,
+		"source":        source,
+	})
+}
+
+func buildProbeConfig(enabled bool, cfg protocol.SystemSettings) protocol.ProbeConfig {
+	return netprobe.NormalizeConfig(protocol.ProbeConfig{
+		Enabled:     enabled,
+		IntervalSec: cfg.ProbeIntervalSec,
+		Count:       cfg.ProbeCount,
+		TimeoutMs:   cfg.ProbeTimeoutMs,
+		Targets:     cfg.ProbeTargets,
+	})
+}
+
+func (s *Server) pushProbeConfig(nodeID int64) {
+	node, err := s.store.GetNodeByID(nodeID)
+	if err != nil || node == nil {
+		return
+	}
+	cfg, err := s.store.GetSettings()
+	if err != nil {
+		return
+	}
+	pc := buildProbeConfig(node.ProbeEnabled, cfg)
+
+	s.selfMu.Lock()
+	isSelf := s.selfNodeID == nodeID && s.selfProbe != nil
+	runner := s.selfProbe
+	s.selfMu.Unlock()
+	if isSelf {
+		runner.UpdateConfig(pc)
+		return
+	}
+
+	_ = s.hub.SendToAgent(nodeID, protocol.Envelope{
+		Type:   protocol.MsgConfig,
+		Config: &pc,
+	})
+}
+
+func (s *Server) pushAllProbeConfigs() {
+	cfg, err := s.store.GetSettings()
+	if err != nil {
+		return
+	}
+	nodes, err := s.store.ListNodes()
+	if err != nil {
+		return
+	}
+	enabledByID := make(map[int64]bool, len(nodes))
+	for _, n := range nodes {
+		enabledByID[n.ID] = n.ProbeEnabled
+	}
+
+	s.selfMu.Lock()
+	selfID, runner := s.selfNodeID, s.selfProbe
+	s.selfMu.Unlock()
+	if runner != nil && selfID > 0 {
+		runner.UpdateConfig(buildProbeConfig(enabledByID[selfID], cfg))
+	}
+
+	for _, id := range s.hub.OnlineAgentIDs() {
+		pc := buildProbeConfig(enabledByID[id], cfg)
+		_ = s.hub.SendToAgent(id, protocol.Envelope{
+			Type:   protocol.MsgConfig,
+			Config: &pc,
+		})
+	}
 }
 
 // nodeGroupOf 用于服务端鉴权：找不到节点时返回 false。
@@ -779,6 +917,12 @@ func (s *Server) handleSaveSettings(w http.ResponseWriter, r *http.Request, u *s
 	}
 	// 改了企业 ID / Secret 后不能让旧的 access_token 缓存继续生效
 	notify.ClearWecomTokenCache()
+	// 探测目标或开关可能已调整，立即刷新缓存并下发给本机及所有在线 Agent
+	go func() {
+		s.pushAllProbeConfigs()
+		s.hub.RefreshProbeCache()
+		s.hub.BroadcastNow()
+	}()
 	// 保存后立即应用一次过期清理，避免等待定时周期
 	go func() {
 		_ = s.store.CleanupExpired(cfg.RawRetainDays, cfg.AggRetainDays)
@@ -1159,6 +1303,17 @@ func (s *Server) startSelfMonitor(ctx context.Context, name string) {
 	hi := buildinfo.Stamp(col.HostInfo(ctx))
 	s.hub.UpdateHost(node.ID, hi, "")
 	log.Printf("self-monitor started for node %q (id=%d)", node.Name, node.ID)
+
+	// 本机自监控节点同样支持开启三网探测
+	runner := netprobe.NewRunner(func(results []protocol.PingResult) {
+		s.hub.RecordPingResults(node.ID, results)
+	})
+	runner.UpdateConfig(buildProbeConfig(node.ProbeEnabled, cfg))
+	s.selfMu.Lock()
+	s.selfNodeID = node.ID
+	s.selfProbe = runner
+	s.selfMu.Unlock()
+	go runner.Run(ctx)
 
 	metricTicker := time.NewTicker(2 * time.Second)
 	hostTicker := time.NewTicker(10 * time.Minute)

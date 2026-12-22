@@ -1,6 +1,7 @@
 package main
 
 import (
+	"reflect"
 	"testing"
 
 	"falconpulse/internal/protocol"
@@ -65,7 +66,7 @@ func TestMergeSettingsRequestDetails(t *testing.T) {
 	}
 
 	// 空对象 = 什么都不改
-	if got, err = mergeSettingsRequest([]byte(`{}`), cur); err != nil || got != cur {
+	if got, err = mergeSettingsRequest([]byte(`{}`), cur); err != nil || !reflect.DeepEqual(got, cur) {
 		t.Fatalf("空对象应保持原样: %+v err=%v", got, err)
 	}
 

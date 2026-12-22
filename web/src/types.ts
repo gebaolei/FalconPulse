@@ -57,6 +57,36 @@ export interface Metrics {
   disks: DiskMount[]
 }
 
+export interface ProbeTarget {
+  id: string
+  name: string
+  type: 'tcp' | 'icmp'
+  target: string
+  enabled: boolean
+}
+
+export interface ProbeTargetSummary {
+  target_id: string
+  name: string
+  type: 'tcp' | 'icmp'
+  last_ts?: number
+  last_rtt_ms?: number | null
+  last_err?: string
+  loss_24h_pct?: number | null
+  sparkline?: (number | null)[]
+}
+
+export interface PingHistoryPoint {
+  ts: number
+  target_id: string
+  sent: number
+  recv: number
+  loss_pct: number
+  rtt_avg_ms?: number | null
+  rtt_min_ms?: number | null
+  rtt_max_ms?: number | null
+}
+
 export interface NodeSnapshot {
   id: number
   name: string
@@ -66,6 +96,8 @@ export interface NodeSnapshot {
   private_ip: string
   public_ip: string
   rtt_ms: number
+  probe_enabled?: boolean
+  probe_targets?: ProbeTargetSummary[]
   host?: HostInfo
   metrics?: Metrics
   token?: string
@@ -121,6 +153,10 @@ export interface SystemSettings {
   public_ip_probe: boolean
   public_ip_source: string
   agent_github_repo: string
+  probe_interval_sec: number
+  probe_count: number
+  probe_timeout_ms: number
+  probe_targets: ProbeTarget[]
 }
 
 export interface User {

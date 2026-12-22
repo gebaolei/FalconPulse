@@ -2,6 +2,7 @@ package storage
 
 import (
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
@@ -292,13 +293,17 @@ func TestSettingsNotifyChannelsRoundTrip(t *testing.T) {
 		WecomAppCorpID:  "wx1234567890abcdef",
 		WecomAppAgentID: "1000007",
 		// 留空接收人默认写入 @all（全员）
-		WecomAppToUser: "@all",
-		TGBotToken:     "123:abc",
-		TGChatID:       "-1001",
-		PublicIPProbe:  false,
-		PublicIPSource: "https://ip.internal.example.com/ip",
+		WecomAppToUser:   "@all",
+		TGBotToken:       "123:abc",
+		TGChatID:         "-1001",
+		PublicIPProbe:    false,
+		PublicIPSource:   "https://ip.internal.example.com/ip",
+		ProbeIntervalSec: 300,
+		ProbeCount:       4,
+		ProbeTimeoutMs:   2000,
+		ProbeTargets:     []protocol.ProbeTarget{},
 	}
-	if got != want {
+	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("settings round trip mismatch:\n got %+v\nwant %+v", got, want)
 	}
 

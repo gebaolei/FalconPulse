@@ -30,7 +30,7 @@ import {
   user,
   users
 } from '../store'
-import type { User } from '../types'
+import type { ProbeTarget, User } from '../types'
 
 /* --------------------------- 左侧分组导航与 URL 同步 --------------------------- */
 
@@ -98,6 +98,37 @@ function goAlertChannels() {
 
 // Agent 回连基础地址（含统一 URL 前缀），与一键安装脚本同源
 const agentServerURL = computed(() => absoluteAppURL(''))
+
+/* ------------------------------- 三网探测目标管理 ------------------------------- */
+
+function addProbeTarget() {
+  if (!isAdmin.value) return
+  const list: ProbeTarget[] = Array.isArray(settings.value.probe_targets)
+    ? settings.value.probe_targets
+    : []
+  const id = `t_${Date.now().toString(36)}`
+  settings.value.probe_targets = [
+    ...list,
+    { id, name: '新目标', type: 'tcp', target: '', enabled: true }
+  ]
+}
+
+function removeProbeTarget(idx: number) {
+  if (!isAdmin.value) return
+  settings.value.probe_targets = settings.value.probe_targets.filter((_, i) => i !== idx)
+}
+
+function resetDefaultProbeTargets() {
+  if (!isAdmin.value) return
+  settings.value.probe_interval_sec = 300
+  settings.value.probe_count = 4
+  settings.value.probe_timeout_ms = 2000
+  settings.value.probe_targets = [
+    { id: 'ct', name: '电信', type: 'tcp', target: 'sh-ct-v4.ip.zstaticcdn.com:80', enabled: true },
+    { id: 'cu', name: '联通', type: 'tcp', target: 'sh-cu-v4.ip.zstaticcdn.com:80', enabled: true },
+    { id: 'cm', name: '移动', type: 'tcp', target: 'sh-cm-v4.ip.zstaticcdn.com:80', enabled: true }
+  ]
+}
 const installURL = computed(() => absoluteAppURL('/install.sh'))
 const installCmdSample = computed(() => `curl -fsSL ${installURL.value} | sudo bash -s -- <NODE_TOKEN>`)
 const agentBin = (arch: 'amd64' | 'arm64') => absoluteAppURL(`/downloads/falconpulse-agent-linux-${arch}`)
@@ -290,6 +321,63 @@ const groupOn = (u: User, g: string) => !u.allow_all_groups && (u.allowed_groups
               <label class="block text-sm font-semibold" style="color: var(--text-main);">Agent 升级的 GitHub 兜底仓库</label>
               <input v-model="settings.agent_github_repo" :disabled="!isAdmin" type="text" placeholder="gebaolei/FalconPulse（留空 = 只从自己服务器下载）" class="glass-sub mt-2 w-full rounded-xl px-3.5 py-2.5 font-mono text-[11px] outline-none" style="color: var(--text-main);" />
               <p class="pt-1 text-[11px]" style="color: var(--text-muted);">界面「一键升级」时 Agent 按 <span class="font-mono">自己服务器 → GitHub Release → 自己服务器（不设熔断）</span> 的顺序试：境内机器拉自己服务器是 MB/s 级，第一发就中；境外机器拉国内服务器只有几 KB/s，20 秒内平均低于 50KB/s 就换 GitHub CDN（那边是 MB/s 级）。下载地址按 <span class="font-mono">v版本号/文件名</span> 拼，sha256 始终按服务端清单校验 —— 对不上（比如 <span class="font-mono">data/bin</span> 是本地编译的）会自动换回服务端，不会装错包。填 <span class="font-mono">owner/repo</span>，直接粘仓库主页地址也会洗干净。</p>
+            </div>
+
+            <div class="border-t pt-5 space-y-4" style="border-color: var(--header-border);">
+              <div class="flex flex-wrap items-start justify-between gap-2">
+                <div>
+                  <div class="text-sm font-semibold" style="color: var(--text-main);">三网延迟与丢包探测</div>
+                  <p class="mt-0.5 text-[11px]" style="color: var(--text-muted);">全局统一维护目标列表，再在「编辑节点」中按需开启探测开关。保存后立即下发给本机与在线 Agent，无需重启。<span class="font-semibold">推荐使用 TCPing</span>（免特权、不怕禁 Ping）；ICMP 在 Linux 非 root 下可能需 <span class="font-mono">cap_net_raw</span>。</p>
+                </div>
+                <div v-if="isAdmin" class="flex shrink-0 items-center gap-2">
+                  <button type="button" @click="resetDefaultProbeTargets" class="glass-sub rounded-lg px-2.5 py-1.5 text-[11px] font-medium transition hover:border-cyan-500/40 hover:text-cyan-500" style="color: var(--text-secondary);">恢复默认三网</button>
+                  <button type="button" @click="addProbeTarget" class="rounded-lg bg-cyan-500/15 px-2.5 py-1.5 text-[11px] font-semibold text-cyan-600 transition hover:bg-cyan-500/25 dark:text-cyan-400">+ 添加目标</button>
+                </div>
+              </div>
+
+              <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <label class="block space-y-1">
+                  <span class="text-[11px] font-medium" style="color: var(--text-secondary);">探测间隔（秒）</span>
+                  <input v-model.number="settings.probe_interval_sec" :disabled="!isAdmin" type="number" min="15" max="3600" class="glass-sub w-full rounded-xl px-3 py-2 font-mono text-xs outline-none focus:border-cyan-500" style="color: var(--text-main);" />
+                </label>
+                <label class="block space-y-1">
+                  <span class="text-[11px] font-medium" style="color: var(--text-secondary);">每轮发包数</span>
+                  <input v-model.number="settings.probe_count" :disabled="!isAdmin" type="number" min="1" max="10" class="glass-sub w-full rounded-xl px-3 py-2 font-mono text-xs outline-none focus:border-cyan-500" style="color: var(--text-main);" />
+                </label>
+                <label class="block space-y-1">
+                  <span class="text-[11px] font-medium" style="color: var(--text-secondary);">单包超时（ms）</span>
+                  <input v-model.number="settings.probe_timeout_ms" :disabled="!isAdmin" type="number" min="200" max="10000" step="100" class="glass-sub w-full rounded-xl px-3 py-2 font-mono text-xs outline-none focus:border-cyan-500" style="color: var(--text-main);" />
+                </label>
+              </div>
+
+              <div class="space-y-2">
+                <div v-if="!settings.probe_targets?.length" class="glass-sub rounded-xl px-4 py-3 text-[11px]" style="color: var(--text-muted);">
+                  当前没有配置探测目标；点击右上角「+ 添加目标」或「恢复默认三网」。
+                </div>
+                <div
+                  v-for="(t, idx) in settings.probe_targets"
+                  :key="t.id || idx"
+                  class="glass-sub flex flex-wrap items-center gap-2 rounded-xl p-2.5"
+                >
+                  <label class="inline-flex shrink-0 cursor-pointer items-center" :title="t.enabled ? '已启用' : '已停用'">
+                    <input v-model="t.enabled" :disabled="!isAdmin" type="checkbox" class="h-4 w-4 accent-cyan-500" />
+                  </label>
+                  <input v-model="t.name" :disabled="!isAdmin" type="text" placeholder="名称（如 电信）" class="glass-sub w-24 shrink-0 rounded-lg px-2.5 py-1.5 text-xs outline-none focus:border-cyan-500" style="color: var(--text-main);" />
+                  <select v-model="t.type" :disabled="!isAdmin" class="glass-sub w-24 shrink-0 rounded-lg px-2 py-1.5 font-mono text-[11px] outline-none focus:border-cyan-500" style="color: var(--text-main);">
+                    <option value="tcp">TCPing</option>
+                    <option value="icmp">ICMP</option>
+                  </select>
+                  <input v-model="t.target" :disabled="!isAdmin" type="text" :placeholder="t.type === 'icmp' ? 'IP 或域名' : 'host:port（默认 :80）'" class="glass-sub min-w-[10rem] flex-1 rounded-lg px-2.5 py-1.5 font-mono text-[11px] outline-none focus:border-cyan-500" style="color: var(--text-main);" />
+                  <button
+                    v-if="isAdmin"
+                    type="button"
+                    @click="removeProbeTarget(idx)"
+                    title="删除该目标"
+                    class="shrink-0 rounded-lg px-2 py-1 text-xs text-slate-400 transition hover:bg-rose-500/10 hover:text-rose-500"
+                  >✕</button>
+                </div>
+              </div>
+              <p class="text-[11px]" style="color: var(--text-faint);">默认目标使用社区公益 TCPing 域名（<span class="font-mono">*.ip.zstaticcdn.com:80</span>），默认探测间隔 300s（5 分钟）；如失效可直接替换为其他省份或自有节点。</p>
             </div>
 
             <div class="grid grid-cols-1 gap-3 border-t pt-5 sm:grid-cols-2" style="border-color: var(--header-border);">

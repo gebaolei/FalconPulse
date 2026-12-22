@@ -9,6 +9,8 @@ import type {
   AlertRule,
   HistoryPoint,
   NodeSnapshot,
+  PingHistoryPoint,
+  ProbeTarget,
   SystemSettings,
   User
 } from './types'
@@ -267,6 +269,13 @@ export const historyLoadedFor = ref<number | null>(null)
 export const historyLoading = ref(false)
 export const hiddenDiskMounts = ref<Record<string, boolean>>({})
 
+// 三网延迟与丢包历史
+export const pingHistoryPoints = ref<PingHistoryPoint[]>([])
+export const pingHistoryTargets = ref<ProbeTarget[]>([])
+export const pingHistorySource = ref<'raw' | '5m'>('raw')
+export const pingHistoryEnabled = ref(false)
+export const pingHistoryLoading = ref(false)
+
 export async function fetchHistory(silent = false) {
   if (!selectedNodeId.value) return
   if (!silent) historyLoading.value = true
@@ -282,10 +291,32 @@ export async function fetchHistory(silent = false) {
   }
 }
 
+export async function fetchPingHistory(silent = false) {
+  if (!selectedNodeId.value) return
+  if (!silent) pingHistoryLoading.value = true
+  try {
+    const res = await api<{
+      probe_enabled: boolean
+      targets: ProbeTarget[]
+      points: PingHistoryPoint[]
+      source: 'raw' | '5m'
+    }>(`/api/nodes/${selectedNodeId.value}/ping-history?range=${historyRange.value}`)
+    pingHistoryEnabled.value = !!res.probe_enabled
+    pingHistoryTargets.value = res.targets || []
+    pingHistoryPoints.value = res.points || []
+    pingHistorySource.value = res.source || 'raw'
+  } finally {
+    if (!silent) pingHistoryLoading.value = false
+  }
+}
+
 export function resetHistoryCache() {
   historyPoints.value = []
   historyLoadedFor.value = null
   hiddenDiskMounts.value = {}
+  pingHistoryPoints.value = []
+  pingHistoryTargets.value = []
+  pingHistoryEnabled.value = false
 }
 
 export const availableDiskMounts = computed(() => {
@@ -366,9 +397,13 @@ export const settings = ref<SystemSettings>({
   tg_chat_id: '',
   public_ip_probe: true,
   public_ip_source: '',
-    agent_github_repo: '',
+  agent_github_repo: '',
   notify_rich_text: true,
-  notify_panel_url: ''
+  notify_panel_url: '',
+  probe_interval_sec: 300,
+  probe_count: 4,
+  probe_timeout_ms: 2000,
+  probe_targets: []
 })
 
 // 最近一次从服务端读到 / 保存成功的快照，用来判断“有改动还没保存”
@@ -975,7 +1010,7 @@ export const addNodeForm = ref({ name: '', group_name: '海外' })
 export const createdCmd = ref('')
 
 export const showEditModal = ref(false)
-export const editNodeForm = ref({ id: 0, name: '', group_name: '' })
+export const editNodeForm = ref({ id: 0, name: '', group_name: '', probe_enabled: false })
 export const editErr = ref('')
 export const savingNode = ref(false)
 
@@ -1009,7 +1044,8 @@ export function openEditNode(n: NodeSnapshot) {
   editNodeForm.value = {
     id: n.id,
     name: n.name,
-    group_name: n.group_name || '默认'
+    group_name: n.group_name || '默认',
+    probe_enabled: !!n.probe_enabled
   }
   showEditModal.value = true
 }
@@ -1027,11 +1063,15 @@ export async function saveEditNode() {
       method: 'PUT',
       body: JSON.stringify({
         name,
-        group_name: editNodeForm.value.group_name.trim() || '默认'
+        group_name: editNodeForm.value.group_name.trim() || '默认',
+        probe_enabled: editNodeForm.value.probe_enabled
       })
     })
     showEditModal.value = false
     await fetchNodes()
+    if (selectedNodeId.value === editNodeForm.value.id) {
+      fetchPingHistory(true).catch(() => {})
+    }
     toast('节点信息已更新')
   } catch (e: any) {
     editErr.value = e.message || '保存失败'

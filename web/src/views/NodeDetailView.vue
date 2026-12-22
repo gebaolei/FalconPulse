@@ -9,10 +9,15 @@ import {
   agentVersionMeta,
   barColor,
   diskPalette,
+  fmtLoss,
+  fmtRTT,
   getDisks,
   isLocalNode,
+  lossTextClass,
   nodeDeployCmd,
-  statusMeta
+  probeColor,
+  statusMeta,
+  supportsProbe
 } from '../display'
 import {
   agentRelease,
@@ -22,6 +27,7 @@ import {
   diskChartSeries,
   fetchHistory,
   fetchNodes,
+  fetchPingHistory,
   hasHiddenDiskMount,
   hiddenDiskMounts,
   historyLoadedFor,
@@ -34,6 +40,11 @@ import {
   nodes,
   openEditNode,
   openNodeCmd,
+  pingHistoryEnabled,
+  pingHistoryLoading,
+  pingHistoryPoints,
+  pingHistorySource,
+  pingHistoryTargets,
   resetHistoryCache,
   restrictedViewer,
   selectedNode,
@@ -103,8 +114,83 @@ async function setRange(r: HistoryRange) {
   if (historyRange.value === r) return
   historyRange.value = r
   pushQuery()
-  await fetchHistory()
+  await Promise.all([fetchHistory(), fetchPingHistory()])
 }
+
+function refreshAllHistory() {
+  fetchHistory(false)
+  fetchPingHistory(false)
+}
+
+/* --------------------- 三网延迟与丢包时间轴对齐与统计 --------------------- */
+
+const probeTargets = computed(() => pingHistoryTargets.value)
+
+/** 按采样桶对齐多目标时间戳（30s 原始视图按 60s 桶，5m 聚合视图按 300s 桶），让多条曲线共用 X 轴 */
+const pingAligned = computed(() => {
+  const bucketSec = pingHistorySource.value === '5m' ? 300 : 60
+  const tsSet = new Set<number>()
+  const cell = new Map<string, { rtt: number | null; loss: number }>()
+  for (const p of pingHistoryPoints.value) {
+    const b = Math.floor(p.ts / bucketSec) * bucketSec
+    tsSet.add(b)
+    cell.set(`${p.target_id}:${b}`, {
+      rtt: typeof p.rtt_avg_ms === 'number' ? p.rtt_avg_ms : null,
+      loss: p.loss_pct
+    })
+  }
+  const timestamps = Array.from(tsSet).sort((a, b) => a - b)
+  const rttSeries = probeTargets.value.map((t, idx) => ({
+    name: t.name,
+    color: probeColor(idx),
+    data: timestamps.map(ts => cell.get(`${t.id}:${ts}`)?.rtt ?? null)
+  }))
+  const lossSeries = probeTargets.value.map((t, idx) => ({
+    name: t.name,
+    color: probeColor(idx),
+    data: timestamps.map(ts => cell.get(`${t.id}:${ts}`)?.loss ?? null)
+  }))
+  return { timestamps, rttSeries, lossSeries }
+})
+
+/** 当前所选时间窗口内各目标汇总（最新延迟、加权均值、总丢包率） */
+const pingSummaryCards = computed(() => {
+  return probeTargets.value.map((t, idx) => {
+    const rows = pingHistoryPoints.value.filter(p => p.target_id === t.id)
+    let sent = 0
+    let recv = 0
+    let rttWeighted = 0
+    let rttWeight = 0
+    let lastRTT: number | null = null
+    let lastTS = 0
+    for (const r of rows) {
+      sent += r.sent
+      recv += r.recv
+      if (typeof r.rtt_avg_ms === 'number' && r.recv > 0) {
+        rttWeighted += r.rtt_avg_ms * r.recv
+        rttWeight += r.recv
+      }
+      if (r.ts >= lastTS) {
+        lastTS = r.ts
+        lastRTT = typeof r.rtt_avg_ms === 'number' ? r.rtt_avg_ms : null
+      }
+    }
+    const avgRTT = rttWeight > 0 ? rttWeighted / rttWeight : null
+    const lossPct = sent > 0 ? ((sent - recv) / sent) * 100 : null
+    // 看板摘要里自带的固定 24h 丢包率（若当前节点快照有值）
+    const snapSum = selectedNode.value?.probe_targets?.find(x => x.target_id === t.id)
+    return {
+      id: t.id,
+      name: t.name,
+      type: t.type,
+      color: probeColor(idx),
+      lastRTT,
+      avgRTT,
+      lossPct,
+      loss24hPct: snapSum?.loss_24h_pct ?? null
+    }
+  })
+})
 
 function toggleDiskMount(mount: string) {
   setHiddenDiskMounts({
@@ -155,7 +241,10 @@ async function loadNode() {
     historyRange.value = range as HistoryRange
   }
   if (historyLoadedFor.value !== id) {
-    await fetchHistory().catch(() => toast('历史数据加载失败'))
+    await Promise.all([
+      fetchHistory().catch(() => toast('历史数据加载失败')),
+      fetchPingHistory().catch(() => {})
+    ])
   }
   applyMountsFromQuery()
 }
@@ -294,13 +383,13 @@ onMounted(loadNode)
             </button>
           </div>
           <button
-            @click="fetchHistory(false)"
-            :disabled="historyLoading"
+            @click="refreshAllHistory()"
+            :disabled="historyLoading || pingHistoryLoading"
             title="重新拉取当前区间的历史数据"
             class="glass-sub flex h-7 w-7 items-center justify-center rounded-xl transition hover:border-cyan-500/50 hover:text-cyan-500"
             style="color: var(--text-muted);"
           >
-            <svg class="h-3.5 w-3.5" :class="historyLoading ? 'animate-spin text-cyan-500' : ''" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+            <svg class="h-3.5 w-3.5" :class="historyLoading || pingHistoryLoading ? 'animate-spin text-cyan-500' : ''" fill="none" viewBox="0 0 24 24" stroke="currentColor">
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
             </svg>
           </button>
@@ -512,6 +601,80 @@ onMounted(loadNode)
         ]"
         unit=""
       />
+    </div>
+
+    <!-- 三网延迟与丢包监控 -->
+    <div class="space-y-4">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="flex items-center gap-2">
+          <h4 class="font-bold text-sm" style="color: var(--text-main);">三网延迟与丢包</h4>
+          <span class="glass-sub rounded px-2 py-0.5 font-mono text-[10px]" style="color: var(--text-muted);">
+            {{ pingHistoryEnabled || selectedNode.probe_enabled ? (pingHistorySource === '5m' ? '5m 聚合' : '原始采样') : '未开启' }}
+          </span>
+        </div>
+        <button
+          v-if="isAdmin"
+          @click="openEditNode(selectedNode)"
+          class="glass-sub rounded-lg px-2.5 py-1 text-[11px] font-medium transition hover:border-cyan-500/50 hover:text-cyan-500"
+          style="color: var(--text-secondary);"
+        >
+          {{ selectedNode.probe_enabled ? '探测开关' : '开启探测' }}
+        </button>
+      </div>
+
+      <div v-if="!selectedNode.probe_enabled && !pingHistoryPoints.length" class="glass-card rounded-2xl p-5 text-xs" style="color: var(--text-muted);">
+        该节点尚未开启三网探测。
+        <button v-if="isAdmin" @click="openEditNode(selectedNode)" class="ml-1 font-semibold text-cyan-500 hover:underline">点击开启</button>
+        <span v-else>请联系管理员在节点设置中开启。</span>
+      </div>
+
+      <template v-else>
+        <div v-if="selectedNode.probe_enabled && !supportsProbe(selectedNode)" class="glass-card rounded-2xl border border-amber-500/30 bg-amber-500/5 p-4 text-xs text-amber-600 dark:text-amber-400">
+          该节点已开启三网探测，但当前 Agent 协议版本较旧（需 v3+）。请先升级 Agent 后即可自动开始采集。
+        </div>
+
+        <div v-if="pingSummaryCards.length" class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          <div v-for="card in pingSummaryCards" :key="card.id" class="glass-card rounded-2xl p-4 space-y-1.5">
+            <div class="flex items-center justify-between text-xs">
+              <span class="flex items-center gap-1.5 font-semibold" style="color: var(--text-main);">
+                <span class="h-2 w-2 rounded-full" :style="{ backgroundColor: card.color }"></span>
+                {{ card.name }}
+              </span>
+              <span class="glass-sub rounded px-1.5 py-0.5 font-mono text-[10px] uppercase" style="color: var(--text-muted);">{{ card.type }}</span>
+            </div>
+            <div class="tabular flex items-baseline justify-between font-mono">
+              <span class="text-xl font-bold" style="color: var(--text-main);">{{ fmtRTT(card.lastRTT) }}</span>
+              <span class="text-xs" :class="lossTextClass(card.lossPct)">
+                {{ historyRange }} 丢包 {{ fmtLoss(card.lossPct) }}
+              </span>
+            </div>
+            <div class="tabular flex items-center justify-between text-[11px] font-mono" style="color: var(--text-muted);">
+              <span>区间均值 {{ fmtRTT(card.avgRTT) }}</span>
+              <span>24h 丢包 <b :class="lossTextClass(card.loss24hPct)">{{ fmtLoss(card.loss24hPct) }}</b></span>
+            </div>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 gap-4 lg:grid-cols-2">
+          <HistoryChart
+            title="三网延迟趋势 (ms)"
+            connect-group="fp-node-detail"
+            :loading="pingHistoryLoading"
+            :timestamps="pingAligned.timestamps"
+            :series="pingAligned.rttSeries"
+            unit="ms"
+          />
+          <HistoryChart
+            title="三网丢包率趋势 (%)"
+            connect-group="fp-node-detail"
+            :loading="pingHistoryLoading"
+            :timestamps="pingAligned.timestamps"
+            :series="pingAligned.lossSeries"
+            unit="%"
+            :max-y="100"
+          />
+        </div>
+      </template>
     </div>
   </section>
 </template>

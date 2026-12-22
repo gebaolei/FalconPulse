@@ -94,9 +94,14 @@ type Hub struct {
 	clients map[*websocket.Conn]clientView
 	cliMu   sync.Mutex
 
-	// Agent 连接注册表，用于服务端主动下发手动升级指令
+	// Agent 连接注册表，用于服务端主动下发手动升级指令与探测配置
 	agents map[int64]*agentConn
 	agMu   sync.Mutex
+
+	// 三网探测摘要缓存（避免每 2s WS 广播都查 SQLite）
+	probeMu      sync.RWMutex
+	probeCache   map[int64][]protocol.ProbeTargetSummary
+	probeCacheAt int64
 
 	// SuppressOffline 返回 true 时暂时不对该节点做离线判定（例如正在手动升级、进程必然重启）。
 	// 由 cmd/server 注入，hub 本身不知道升级状态。
@@ -105,11 +110,12 @@ type Hub struct {
 
 func New(store *storage.Store, alerts *alert.Engine) *Hub {
 	return &Hub{
-		store:   store,
-		alerts:  alerts,
-		states:  make(map[int64]*liveState),
-		clients: make(map[*websocket.Conn]clientView),
-		agents:  make(map[int64]*agentConn),
+		store:      store,
+		alerts:     alerts,
+		states:     make(map[int64]*liveState),
+		clients:    make(map[*websocket.Conn]clientView),
+		agents:     make(map[int64]*agentConn),
+		probeCache: make(map[int64][]protocol.ProbeTargetSummary),
 	}
 }
 
@@ -194,9 +200,49 @@ func (h *Hub) SendToAgent(nodeID int64, env protocol.Envelope) error {
 		return errors.New("该节点的 Agent 当前未连接，无法远程下发；可复制一键安装命令手动升级")
 	}
 	if err := a.write(env); err != nil {
-		return fmt.Errorf("下发升级指令失败：%v", err)
+		return fmt.Errorf("下发指令失败：%v", err)
 	}
 	return nil
+}
+
+// OnlineAgentIDs 返回当前已连接的所有远程 Agent 节点 ID 快照。
+func (h *Hub) OnlineAgentIDs() []int64 {
+	h.agMu.Lock()
+	defer h.agMu.Unlock()
+	ids := make([]int64, 0, len(h.agents))
+	for id := range h.agents {
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+// RecordPingResults 写入一轮探测结果并刷新该节点的看板摘要缓存。
+func (h *Hub) RecordPingResults(nodeID int64, results []protocol.PingResult) {
+	if len(results) == 0 {
+		return
+	}
+	if err := h.store.InsertPingResults(nodeID, results); err != nil {
+		log.Printf("insert ping results for node %d failed: %v", nodeID, err)
+		return
+	}
+	h.RefreshProbeCache()
+}
+
+// RefreshProbeCache 从 SQLite 重新计算所有开启探测节点的摘要（24h 丢包率 + Sparkline）。
+func (h *Hub) RefreshProbeCache() {
+	cfg, err := h.store.GetSettings()
+	if err != nil {
+		return
+	}
+	sums, err := h.store.QueryNodeProbeSummaries(cfg.ProbeTargets, 60)
+	if err != nil {
+		log.Printf("refresh probe cache failed: %v", err)
+		return
+	}
+	h.probeMu.Lock()
+	h.probeCache = sums
+	h.probeCacheAt = time.Now().Unix()
+	h.probeMu.Unlock()
 }
 
 func (h *Hub) SetConnected(nodeID int64, connected bool, remotePubIP string) {
@@ -300,18 +346,26 @@ func (h *Hub) Snapshots(includeToken bool) ([]protocol.NodeSnapshot, error) {
 
 	h.mu.RLock()
 	defer h.mu.RUnlock()
+	h.probeMu.RLock()
+	defer h.probeMu.RUnlock()
 
 	out := make([]protocol.NodeSnapshot, 0, len(records))
 	for _, r := range records {
 		snap := protocol.NodeSnapshot{
-			ID:        r.ID,
-			Name:      r.Name,
-			GroupName: r.GroupName,
-			LastSeen:  r.LastSeen,
-			PrivateIP: r.PrivateIP,
-			PublicIP:  r.PublicIP,
-			Host:      r.Host,
-			Status:    protocol.StatusOffline,
+			ID:           r.ID,
+			Name:         r.Name,
+			GroupName:    r.GroupName,
+			LastSeen:     r.LastSeen,
+			PrivateIP:    r.PrivateIP,
+			PublicIP:     r.PublicIP,
+			ProbeEnabled: r.ProbeEnabled,
+			Host:         r.Host,
+			Status:       protocol.StatusOffline,
+		}
+		if r.ProbeEnabled {
+			if pts := h.probeCache[r.ID]; len(pts) > 0 {
+				snap.ProbeTargets = pts
+			}
 		}
 		if includeToken {
 			snap.Token = r.Token
@@ -389,6 +443,9 @@ func (h *Hub) Start(ctx context.Context) {
 	defer cleanupTicker.Stop()
 	defer offlineTicker.Stop()
 
+	// 启动时预热一次三网摘要缓存
+	h.RefreshProbeCache()
+
 	for {
 		select {
 		case <-ctx.Done():
@@ -399,9 +456,13 @@ func (h *Hub) Start(ctx context.Context) {
 			h.checkOfflineNodes()
 		case <-rawTicker.C:
 			h.flushRawMetrics()
+			h.RefreshProbeCache()
 		case <-aggTicker.C:
 			if err := h.store.Aggregate5m(); err != nil {
 				log.Printf("aggregate 5m failed: %v", err)
+			}
+			if err := h.store.AggregatePing5m(); err != nil {
+				log.Printf("aggregate ping 5m failed: %v", err)
 			}
 		case <-cleanupTicker.C:
 			if cfg, err := h.store.GetSettings(); err == nil {

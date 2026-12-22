@@ -9,12 +9,18 @@ import {
   barColor,
   barGradient,
   expandedDisks,
+  fmtLoss,
+  fmtRTT,
   getDisks,
   isLocalNode,
+  lossTextClass,
   maxDisk,
+  probeColor,
   relTime,
+  rttSparklinePath,
   sparklinePath,
   statusMeta,
+  supportsProbe,
   toggleDisks,
   visibleDisks,
   type AgentVersionMeta
@@ -510,6 +516,53 @@ onMounted(() => {
               </div>
             </div>
           </div>
+
+          <!-- 三网延迟迷你趋势与 24h 丢包率（仅开启探测的节点展示） -->
+          <div v-if="n.probe_enabled" class="space-y-1.5 border-t pt-2.5" style="border-color: var(--header-border);">
+            <div class="flex items-center justify-between text-[11px] font-mono">
+              <span style="color: var(--text-muted);">三网延迟 · 24h 丢包</span>
+              <span v-if="!supportsProbe(n)" class="text-[10px] text-amber-500">需升级 Agent</span>
+            </div>
+            <div v-if="n.probe_targets?.length" class="space-y-1">
+              <div
+                v-for="(t, tidx) in n.probe_targets"
+                :key="t.target_id"
+                class="glass-sub flex items-center gap-2 rounded-lg px-2 py-1 font-mono text-[11px]"
+              >
+                <span class="h-1.5 w-1.5 shrink-0 rounded-full" :style="{ backgroundColor: probeColor(tidx) }"></span>
+                <span class="w-10 shrink-0 truncate font-semibold" style="color: var(--text-main);">{{ t.name }}</span>
+                <svg class="h-4 min-w-[3.5rem] flex-1 overflow-visible" viewBox="0 0 64 16" preserveAspectRatio="none">
+                  <path
+                    v-if="rttSparklinePath(t.sparkline)"
+                    :d="rttSparklinePath(t.sparkline)"
+                    fill="none"
+                    :stroke="probeColor(tidx)"
+                    stroke-width="1.5"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  />
+                </svg>
+                <span
+                  class="tabular w-12 shrink-0 text-right font-semibold"
+                  :class="t.last_rtt_ms == null && t.last_ts ? 'text-rose-500' : ''"
+                  :style="{ color: t.last_rtt_ms == null && t.last_ts ? '' : 'var(--text-main)' }"
+                  :title="t.last_err || ''"
+                >
+                  {{ t.last_rtt_ms != null ? fmtRTT(t.last_rtt_ms) : (t.last_ts ? '超时' : '—') }}
+                </span>
+                <span
+                  class="tabular w-11 shrink-0 text-right text-[10px]"
+                  :class="lossTextClass(t.loss_24h_pct)"
+                  title="近 24 小时累计丢包率"
+                >
+                  {{ fmtLoss(t.loss_24h_pct) }}
+                </span>
+              </div>
+            </div>
+            <div v-else-if="supportsProbe(n)" class="text-[10px] font-mono" style="color: var(--text-faint);">
+              等待首轮探测上报...
+            </div>
+          </div>
         </div>
 
         <!-- 底部实时速率与在线时长 -->
@@ -556,6 +609,7 @@ onMounted(() => {
               <th class="px-5 py-3.5 font-semibold">CPU</th>
               <th class="px-5 py-3.5 font-semibold">内存</th>
               <th class="px-5 py-3.5 font-semibold">最高挂载盘</th>
+              <th class="px-5 py-3.5 font-semibold">三网探测</th>
               <th class="px-5 py-3.5 font-semibold">实时网速</th>
               <th class="px-5 py-3.5 font-semibold">运行时长</th>
             </tr>
@@ -639,6 +693,18 @@ onMounted(() => {
                 <span style="color: var(--text-secondary);">{{ maxDisk(n).mount }}</span>
                 <span class="ml-1.5 font-bold" :class="maxDisk(n).pct >= 85 ? 'text-rose-500' : 'text-cyan-500'">{{ maxDisk(n).pct.toFixed(0) }}%</span>
                 <span v-if="maxDisk(n).count > 1" class="glass-sub ml-1.5 rounded px-1 text-[10px]" style="color: var(--text-muted);" :title="`共 ${maxDisk(n).count} 个挂载点，点击节点查看详情`">+{{ maxDisk(n).count - 1 }}</span>
+              </td>
+              <td class="px-5 py-4 text-[11px]">
+                <template v-if="n.probe_enabled && n.probe_targets?.length">
+                  <div v-for="(t, tidx) in n.probe_targets" :key="t.target_id" class="flex items-center gap-1.5 whitespace-nowrap">
+                    <span class="h-1.5 w-1.5 shrink-0 rounded-full" :style="{ backgroundColor: probeColor(tidx) }"></span>
+                    <span style="color: var(--text-muted);">{{ t.name }}</span>
+                    <span class="tabular font-semibold" :style="{ color: 'var(--text-main)' }">{{ t.last_rtt_ms != null ? fmtRTT(t.last_rtt_ms) : (t.last_ts ? '超时' : '—') }}</span>
+                    <span class="tabular text-[10px]" :class="lossTextClass(t.loss_24h_pct)">{{ fmtLoss(t.loss_24h_pct) }}</span>
+                  </div>
+                </template>
+                <span v-else-if="n.probe_enabled && !supportsProbe(n)" class="text-[10px] text-amber-500 whitespace-nowrap">需升级 Agent</span>
+                <span v-else style="color: var(--text-faint);">—</span>
               </td>
               <td class="px-5 py-4 text-[11px]">
                 <span class="text-emerald-500 font-semibold">↑ {{ formatBytesPerSec(n.metrics?.net_up_bps || 0) }}</span><br>

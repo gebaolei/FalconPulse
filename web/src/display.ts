@@ -325,3 +325,69 @@ export function sparklineAreaPath(values: number[] | undefined, fallbackPct = 0)
   const line = sparklinePath(values, fallbackPct)
   return `${line} L48,16 L0,16 Z`
 }
+
+/** 三网探测曲线配色（电信 / 联通 / 移动 + 扩展色） */
+export const probePalette = ['#06b6d4', '#8b5cf6', '#10b981', '#f59e0b', '#ec4899', '#3b82f6']
+
+export function probeColor(idx: number): string {
+  return probePalette[idx % probePalette.length]
+}
+
+/** 判断节点是否支持三网探测（内置自监控恒支持；远程 Agent 需 proto >= 3） */
+export function supportsProbe(n: NodeSnapshot): boolean {
+  if (isLocalNode(n)) return true
+  return (n.host?.agent_protocol || 0) >= 3
+}
+
+/** 格式化延迟值（ms） */
+export function fmtRTT(v: number | null | undefined): string {
+  if (typeof v !== 'number' || !Number.isFinite(v)) return '—'
+  return v >= 100 ? `${Math.round(v)}ms` : `${v.toFixed(1)}ms`
+}
+
+/** 格式化丢包率百分比 */
+export function fmtLoss(v: number | null | undefined): string {
+  if (typeof v !== 'number' || !Number.isFinite(v)) return '—'
+  return v === 0 ? '0%' : `${v.toFixed(1)}%`
+}
+
+/** 丢包率颜色分级 */
+export function lossTextClass(v: number | null | undefined): string {
+  if (typeof v !== 'number' || !Number.isFinite(v)) return 'text-slate-400'
+  if (v >= 20) return 'text-rose-500 font-bold'
+  if (v >= 5) return 'text-amber-500 font-semibold'
+  return 'text-emerald-500'
+}
+
+/**
+ * 把延迟序列（单位 ms，全丢包为 null）转为 SVG Sparkline 路径（viewBox 0 0 64 16）。
+ * null 点断开路径不连线，避免把全丢包画成 0ms。
+ */
+export function rttSparklinePath(values: (number | null)[] | undefined, w = 64, h = 16): string {
+  if (!values || !values.length) return ''
+  const valid = values.filter((v): v is number => typeof v === 'number' && Number.isFinite(v))
+  if (!valid.length) return ''
+
+  const pad = 2
+  const usableH = h - pad * 2
+  const minVal = Math.min(...valid)
+  const maxVal = Math.max(...valid)
+  const span = Math.max(maxVal - minVal, Math.max(minVal * 0.25, 1))
+  const stepX = values.length === 1 ? w : w / (values.length - 1)
+
+  const segs: string[] = []
+  let penDown = false
+  for (let i = 0; i < values.length; i++) {
+    const v = values[i]
+    if (typeof v !== 'number' || !Number.isFinite(v)) {
+      penDown = false
+      continue
+    }
+    const x = +(i * stepX).toFixed(1)
+    const ratio = (v - minVal) / span
+    const y = +(h - pad - ratio * usableH).toFixed(1)
+    segs.push(`${penDown ? 'L' : 'M'}${x},${y}`)
+    penDown = true
+  }
+  return segs.join(' ')
+}
