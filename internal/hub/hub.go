@@ -358,6 +358,7 @@ func (h *Hub) Snapshots(includeToken bool) ([]protocol.NodeSnapshot, error) {
 			LastSeen:     r.LastSeen,
 			PrivateIP:    r.PrivateIP,
 			PublicIP:     r.PublicIP,
+			SortOrder:    r.SortOrder,
 			ProbeEnabled: r.ProbeEnabled,
 			Host:         r.Host,
 			Status:       protocol.StatusOffline,

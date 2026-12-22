@@ -37,6 +37,7 @@ import {
   openEditNode,
   openNodeCmd,
   activeIssueCount,
+  reorderNodes,
   restrictedViewer,
   summary,
   upgradeAllNodes,
@@ -120,7 +121,72 @@ function canUpgrade(n: NodeSnapshot) {
   return isAdmin.value && n.status === 'online' && !!versionMeta.value[n.id]?.upgradeable && !isUpgrading(n.id)
 }
 
+// 仅管理员在「默认顺序」下可拖拽排序
+const canDrag = computed(() => isAdmin.value && sortBy.value === 'default')
+const draggingId = ref<number | null>(null)
+const dragOverId = ref<number | null>(null)
+let suppressClick = false
+
+function onDragStart(n: NodeSnapshot, e: DragEvent) {
+  if (!canDrag.value) {
+    e.preventDefault()
+    return
+  }
+  draggingId.value = n.id
+  dragOverId.value = n.id
+  suppressClick = true
+  if (e.dataTransfer) {
+    e.dataTransfer.effectAllowed = 'move'
+    e.dataTransfer.setData('text/plain', String(n.id))
+  }
+}
+
+function onDragOver(n: NodeSnapshot, e: DragEvent) {
+  if (!canDrag.value || draggingId.value === null) return
+  e.preventDefault()
+  if (e.dataTransfer) e.dataTransfer.dropEffect = 'move'
+  if (dragOverId.value !== n.id) {
+    dragOverId.value = n.id
+  }
+}
+
+function onDragEnd() {
+  draggingId.value = null
+  dragOverId.value = null
+  window.setTimeout(() => {
+    suppressClick = false
+  }, 120)
+}
+
+async function onDrop(target: NodeSnapshot, e: DragEvent) {
+  e.preventDefault()
+  const fromId = draggingId.value
+  draggingId.value = null
+  dragOverId.value = null
+  window.setTimeout(() => {
+    suppressClick = false
+  }, 120)
+
+  if (!canDrag.value || fromId === null || fromId === target.id) return
+
+  // 先重排当前可见列表（兼容分组/搜索筛选态），再写回全量 nodes 对应槽位
+  const visibleIds = filteredNodes.value.map(item => item.id)
+  const fromIdx = visibleIds.indexOf(fromId)
+  const toIdx = visibleIds.indexOf(target.id)
+  if (fromIdx === -1 || toIdx === -1) return
+
+  const reorderedVisible = visibleIds.slice()
+  const [moved] = reorderedVisible.splice(fromIdx, 1)
+  reorderedVisible.splice(toIdx, 0, moved)
+
+  const visibleSet = new Set(visibleIds)
+  let ptr = 0
+  const fullIds = nodes.value.map(item => (visibleSet.has(item.id) ? reorderedVisible[ptr++] : item.id))
+  await reorderNodes(fullIds)
+}
+
 function openDetail(n: NodeSnapshot) {
+  if (suppressClick) return
   router.push(`/nodes/${n.id}`)
 }
 
@@ -347,6 +413,14 @@ onMounted(() => {
             <option value="net">按 实时总网速 降序</option>
             <option value="status">异常状态优先</option>
           </select>
+          <span
+            v-if="canDrag && filteredNodes.length > 1"
+            class="hidden lg:inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[10px]"
+            style="color: var(--text-faint);"
+            title="拖拽节点卡片或表格行可调整全局默认顺序"
+          >
+            ⋮⋮ 可拖拽排序
+          </span>
         </div>
 
         <div class="relative w-full sm:w-52">
@@ -389,16 +463,30 @@ onMounted(() => {
       <div
         v-for="n in filteredNodes"
         :key="n.id"
+        :draggable="canDrag"
+        @dragstart="onDragStart(n, $event)"
+        @dragover="onDragOver(n, $event)"
+        @drop="onDrop(n, $event)"
+        @dragend="onDragEnd"
         @click="openDetail(n)"
         class="glass-card fp-node-card group relative cursor-pointer overflow-hidden rounded-2xl p-5.5 hover:-translate-y-1 transition-all"
         :class="[
-          n.status === 'online' ? 'status-online' : n.status === 'unstable' ? 'status-unstable' : 'status-offline border-rose-500/30'
+          n.status === 'online' ? 'status-online' : n.status === 'unstable' ? 'status-unstable' : 'status-offline border-rose-500/30',
+          canDrag ? 'active:cursor-grabbing' : '',
+          draggingId === n.id ? 'opacity-45 scale-[0.99]' : '',
+          dragOverId === n.id && draggingId !== null && draggingId !== n.id ? 'ring-2 ring-cyan-500/70 -translate-y-1' : ''
         ]"
       >
         
         <!-- 头部状态行 -->
         <div class="flex items-start justify-between gap-3">
           <div class="flex min-w-0 flex-1 items-center gap-2.5">
+            <span
+              v-if="canDrag"
+              class="shrink-0 cursor-grab select-none text-xs leading-none opacity-35 transition group-hover:opacity-80 active:cursor-grabbing"
+              style="color: var(--text-muted);"
+              title="按住拖拽调整顺序"
+            >⋮⋮</span>
             <span class="relative flex h-3 w-3 shrink-0">
               <span v-if="statusMeta(n.status).ping" class="absolute inline-flex h-full w-full animate-ping-slow rounded-full bg-emerald-400 opacity-60"></span>
               <span :class="statusMeta(n.status).dotClass" class="relative inline-flex h-3 w-3 rounded-full shadow-sm"></span>
@@ -615,12 +703,34 @@ onMounted(() => {
             </tr>
           </thead>
           <tbody class="divide-y" style="border-color: var(--header-border);">
-            <tr v-for="n in filteredNodes" :key="n.id" @click="openDetail(n)" class="cursor-pointer hover:bg-cyan-500/5 transition">
+            <tr
+              v-for="n in filteredNodes"
+              :key="n.id"
+              :draggable="canDrag"
+              @dragstart="onDragStart(n, $event)"
+              @dragover="onDragOver(n, $event)"
+              @drop="onDrop(n, $event)"
+              @dragend="onDragEnd"
+              @click="openDetail(n)"
+              class="cursor-pointer hover:bg-cyan-500/5 transition"
+              :class="[
+                draggingId === n.id ? 'opacity-45' : '',
+                dragOverId === n.id && draggingId !== null && draggingId !== n.id ? 'ring-1 ring-inset ring-cyan-500/70 bg-cyan-500/10' : ''
+              ]"
+            >
               <td class="px-5 py-4">
-                <span :class="statusMeta(n.status).badgeClass" class="inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-semibold">
-                  <span :class="statusMeta(n.status).dotClass" class="h-1.5 w-1.5 rounded-full"></span>
-                  {{ statusMeta(n.status).label }}
-                </span>
+                <div class="flex items-center gap-2">
+                  <span
+                    v-if="canDrag"
+                    class="shrink-0 cursor-grab select-none text-xs leading-none opacity-40 hover:opacity-100 active:cursor-grabbing"
+                    style="color: var(--text-muted);"
+                    title="按住拖拽调整顺序"
+                  >⋮⋮</span>
+                  <span :class="statusMeta(n.status).badgeClass" class="inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-semibold">
+                    <span :class="statusMeta(n.status).dotClass" class="h-1.5 w-1.5 rounded-full"></span>
+                    {{ statusMeta(n.status).label }}
+                  </span>
+                </div>
               </td>
               <td class="px-5 py-4">
                 <div class="flex items-center gap-1.5">

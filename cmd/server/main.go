@@ -123,6 +123,7 @@ func main() {
 	// 节点与历史
 	mux.HandleFunc("GET /api/nodes", srv.requireAuth(srv.handleListNodes))
 	mux.HandleFunc("POST /api/nodes", srv.requireAdmin(srv.handleCreateNode))
+	mux.HandleFunc("PUT /api/nodes/reorder", srv.requireAdmin(srv.handleReorderNodes))
 	mux.HandleFunc("PUT /api/nodes/{id}", srv.requireAdmin(srv.handleUpdateNode))
 	mux.HandleFunc("DELETE /api/nodes/{id}", srv.requireAdmin(srv.handleDeleteNode))
 	mux.HandleFunc("GET /api/nodes/{id}/history", srv.requireAuth(srv.handleNodeHistory))
@@ -423,6 +424,26 @@ func (s *Server) handleCreateNode(w http.ResponseWriter, r *http.Request, u *sto
 		"node":            node,
 		"install_command": "curl -fsSL " + baseURL + "/install.sh | sudo bash -s -- " + node.Token,
 	})
+}
+
+func (s *Server) handleReorderNodes(w http.ResponseWriter, r *http.Request, u *storage.User) {
+	var body struct {
+		IDs []int64 `json:"ids"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "请求格式错误"})
+		return
+	}
+	if len(body.IDs) == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "节点 ID 列表不能为空"})
+		return
+	}
+	if err := s.store.ReorderNodes(body.IDs); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	s.hub.BroadcastNow()
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
 func (s *Server) handleUpdateNode(w http.ResponseWriter, r *http.Request, u *storage.User) {

@@ -442,3 +442,43 @@ func TestAgentVersionPersistedInHostJSON(t *testing.T) {
 		t.Fatalf("旧版 Agent 应不残留版本号: %+v", got.Host)
 	}
 }
+
+func TestReorderNodes(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "reorder.db"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer st.Close()
+
+	n1, _ := st.CreateNode("node-a", "组1")
+	n2, _ := st.CreateNode("node-b", "组1")
+	n3, _ := st.CreateNode("node-c", "组2")
+
+	// 重排：传入 [n3, n1]，重复和不存在的 ID 应被忽略，未传入的 n2 应顺延到末尾
+	if err := st.ReorderNodes([]int64{n3.ID, n1.ID, n3.ID, 99999}); err != nil {
+		t.Fatalf("reorder: %v", err)
+	}
+	list, err := st.ListNodes()
+	if err != nil || len(list) != 3 {
+		t.Fatalf("list: %v len=%d", err, len(list))
+	}
+	if list[0].ID != n3.ID || list[1].ID != n1.ID || list[2].ID != n2.ID {
+		t.Fatalf("unexpected order: %d, %d, %d", list[0].ID, list[1].ID, list[2].ID)
+	}
+	if list[0].SortOrder != 1 || list[1].SortOrder != 2 || list[2].SortOrder != 3 {
+		t.Fatalf("unexpected sort_order values: %d, %d, %d", list[0].SortOrder, list[1].SortOrder, list[2].SortOrder)
+	}
+
+	// 新建节点应默认追加到末尾
+	n4, err := st.CreateNode("node-d", "组0")
+	if err != nil {
+		t.Fatalf("create n4: %v", err)
+	}
+	if n4.SortOrder != 4 {
+		t.Fatalf("expected n4 sort_order=4, got %d", n4.SortOrder)
+	}
+	list, _ = st.ListNodes()
+	if list[3].ID != n4.ID {
+		t.Fatalf("expected new node at end, got %d", list[3].ID)
+	}
+}

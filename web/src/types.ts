@@ -96,6 +96,7 @@ export interface NodeSnapshot {
   private_ip: string
   public_ip: string
   rtt_ms: number
+  sort_order?: number
   probe_enabled?: boolean
   probe_targets?: ProbeTargetSummary[]
   host?: HostInfo

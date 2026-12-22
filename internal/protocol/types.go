@@ -181,6 +181,7 @@ type NodeSnapshot struct {
 	PrivateIP    string               `json:"private_ip"`
 	PublicIP     string               `json:"public_ip"`
 	RTTMs        int64                `json:"rtt_ms"`
+	SortOrder    int                  `json:"sort_order"`
 	ProbeEnabled bool                 `json:"probe_enabled"`
 	ProbeTargets []ProbeTargetSummary `json:"probe_targets,omitempty"`
 	Host         *HostInfo            `json:"host,omitempty"`

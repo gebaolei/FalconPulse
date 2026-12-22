@@ -128,6 +128,7 @@ type NodeRecord struct {
 	Token        string             `json:"token"`
 	PrivateIP    string             `json:"private_ip"`
 	PublicIP     string             `json:"public_ip"`
+	SortOrder    int                `json:"sort_order"`
 	ProbeEnabled bool               `json:"probe_enabled"`
 	Host         *protocol.HostInfo `json:"host,omitempty"`
 	LastSeen     int64              `json:"last_seen"`
@@ -302,6 +303,10 @@ func (s *Store) migrate() error {
 	}
 	// 节点级三网探测开关（默认关闭，升级后不产生额外探测流量）
 	if err := s.ensureColumn("nodes", "probe_enabled", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return fmt.Errorf("migrate column failed: %w", err)
+	}
+	// 节点自定义排序序号（默认 0，按 sort_order ASC, group_name ASC, name ASC 返回）
+	if err := s.ensureColumn("nodes", "sort_order", "INTEGER NOT NULL DEFAULT 0"); err != nil {
 		return fmt.Errorf("migrate column failed: %w", err)
 	}
 
@@ -606,7 +611,9 @@ func (s *Store) CreateNode(name, group string) (*NodeRecord, error) {
 	}
 	tok := randomToken("fp_")
 	now := time.Now().Unix()
-	res, err := s.db.Exec(`INSERT INTO nodes (name, group_name, token, created_at) VALUES (?, ?, ?, ?)`, name, group, tok, now)
+	var nextOrder int
+	_ = s.db.QueryRow(`SELECT COALESCE(MAX(sort_order), 0) + 1 FROM nodes`).Scan(&nextOrder)
+	res, err := s.db.Exec(`INSERT INTO nodes (name, group_name, token, sort_order, created_at) VALUES (?, ?, ?, ?, ?)`, name, group, tok, nextOrder, now)
 	if err != nil {
 		return nil, err
 	}
@@ -616,12 +623,13 @@ func (s *Store) CreateNode(name, group string) (*NodeRecord, error) {
 		Name:      name,
 		GroupName: group,
 		Token:     tok,
+		SortOrder: nextOrder,
 		CreatedAt: now,
 	}, nil
 }
 
 func (s *Store) ListNodes() ([]NodeRecord, error) {
-	rows, err := s.db.Query(`SELECT id, name, group_name, token, private_ip, public_ip, probe_enabled, host_json, last_seen, created_at FROM nodes ORDER BY group_name ASC, name ASC`)
+	rows, err := s.db.Query(`SELECT id, name, group_name, token, private_ip, public_ip, sort_order, probe_enabled, host_json, last_seen, created_at FROM nodes ORDER BY sort_order ASC, group_name ASC, name ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -631,7 +639,7 @@ func (s *Store) ListNodes() ([]NodeRecord, error) {
 		var n NodeRecord
 		var probeEn int
 		var hostJSON string
-		if err := rows.Scan(&n.ID, &n.Name, &n.GroupName, &n.Token, &n.PrivateIP, &n.PublicIP, &probeEn, &hostJSON, &n.LastSeen, &n.CreatedAt); err != nil {
+		if err := rows.Scan(&n.ID, &n.Name, &n.GroupName, &n.Token, &n.PrivateIP, &n.PublicIP, &n.SortOrder, &probeEn, &hostJSON, &n.LastSeen, &n.CreatedAt); err != nil {
 			return nil, err
 		}
 		n.ProbeEnabled = probeEn != 0
@@ -644,6 +652,56 @@ func (s *Store) ListNodes() ([]NodeRecord, error) {
 		list = append(list, n)
 	}
 	return list, nil
+}
+
+// ReorderNodes 持久化节点自定义显示顺序。
+// 传入的 ID 按顺序写入 sort_order = 1..N；未包含的节点按原顺序顺延到末尾。
+func (s *Store) ReorderNodes(ids []int64) error {
+	existing, err := s.ListNodes()
+	if err != nil {
+		return err
+	}
+	exists := make(map[int64]bool, len(existing))
+	for _, n := range existing {
+		exists[n.ID] = true
+	}
+
+	seen := make(map[int64]bool, len(existing))
+	ordered := make([]int64, 0, len(existing))
+	for _, id := range ids {
+		if !exists[id] || seen[id] {
+			continue
+		}
+		seen[id] = true
+		ordered = append(ordered, id)
+	}
+	for _, n := range existing {
+		if !seen[n.ID] {
+			ordered = append(ordered, n.ID)
+		}
+	}
+	if len(ordered) == 0 {
+		return nil
+	}
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	stmt, err := tx.Prepare(`UPDATE nodes SET sort_order = ? WHERE id = ?`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+
+	for i, id := range ordered {
+		if _, err := stmt.Exec(i+1, id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // EnsureLocalNode 确保服务端内置自监控节点存在（已存在则保留用户修改过的名称和分组）
@@ -677,8 +735,8 @@ func (s *Store) GetNodeByToken(token string) (*NodeRecord, error) {
 	var n NodeRecord
 	var probeEn int
 	var hostJSON string
-	err := s.db.QueryRow(`SELECT id, name, group_name, token, private_ip, public_ip, probe_enabled, host_json, last_seen, created_at FROM nodes WHERE token = ?`, token).
-		Scan(&n.ID, &n.Name, &n.GroupName, &n.Token, &n.PrivateIP, &n.PublicIP, &probeEn, &hostJSON, &n.LastSeen, &n.CreatedAt)
+	err := s.db.QueryRow(`SELECT id, name, group_name, token, private_ip, public_ip, sort_order, probe_enabled, host_json, last_seen, created_at FROM nodes WHERE token = ?`, token).
+		Scan(&n.ID, &n.Name, &n.GroupName, &n.Token, &n.PrivateIP, &n.PublicIP, &n.SortOrder, &probeEn, &hostJSON, &n.LastSeen, &n.CreatedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -697,8 +755,8 @@ func (s *Store) GetNodeByID(id int64) (*NodeRecord, error) {
 	var n NodeRecord
 	var probeEn int
 	var hostJSON string
-	err := s.db.QueryRow(`SELECT id, name, group_name, token, private_ip, public_ip, probe_enabled, host_json, last_seen, created_at FROM nodes WHERE id = ?`, id).
-		Scan(&n.ID, &n.Name, &n.GroupName, &n.Token, &n.PrivateIP, &n.PublicIP, &probeEn, &hostJSON, &n.LastSeen, &n.CreatedAt)
+	err := s.db.QueryRow(`SELECT id, name, group_name, token, private_ip, public_ip, sort_order, probe_enabled, host_json, last_seen, created_at FROM nodes WHERE id = ?`, id).
+		Scan(&n.ID, &n.Name, &n.GroupName, &n.Token, &n.PrivateIP, &n.PublicIP, &n.SortOrder, &probeEn, &hostJSON, &n.LastSeen, &n.CreatedAt)
 	if err != nil {
 		return nil, err
 	}

@@ -1080,6 +1080,37 @@ export async function saveEditNode() {
   }
 }
 
+export async function reorderNodes(ids: number[]) {
+  if (!ids.length) return
+  const prev = nodes.value.slice()
+  const byId = new Map(prev.map(n => [n.id, n]))
+  const next: NodeSnapshot[] = []
+  const seen = new Set<number>()
+  for (const id of ids) {
+    const item = byId.get(id)
+    if (item && !seen.has(id)) {
+      seen.add(id)
+      next.push(item)
+    }
+  }
+  for (const item of prev) {
+    if (!seen.has(item.id)) next.push(item)
+  }
+  // 乐观更新，拖拽松手立即生效，无需等服务端返回
+  nodes.value = next.map((n, i) => ({ ...n, sort_order: i + 1 }))
+  try {
+    await api('/api/nodes/reorder', {
+      method: 'PUT',
+      body: JSON.stringify({ ids: next.map(n => n.id) })
+    })
+    toast('节点顺序已保存')
+  } catch (e: any) {
+    nodes.value = prev
+    await fetchNodes().catch(() => {})
+    toast(e?.message || '保存排序失败', 'error')
+  }
+}
+
 /** 删除节点，返回是否删除的是当前正在查看的节点 */
 export async function deleteNode(n: NodeSnapshot) {
   const ok = await askConfirm({
