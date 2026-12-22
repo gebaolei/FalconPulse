@@ -33,8 +33,9 @@ fi
 
 INSTALL_DIR="/opt/falconpulse"
 BIN_PATH="${INSTALL_DIR}/falconpulse-agent"
-TMP_PATH="${BIN_PATH}.tmp.$$"
+STAGE_PATH="${BIN_PATH}.tmp.$$"
 SERVICE_PATH="/etc/systemd/system/falconpulse-agent.service"
+TMP_PATH="$(mktemp /tmp/fp-agent.XXXXXX)"
 TMP_VER="/tmp/fp-agent-ver.$$"
 TMP_SUMS="/tmp/fp-agent-sums.$$"
 TMP_VOUT="/tmp/fp-agent-out.$$"
@@ -54,9 +55,6 @@ GH_MAX_TIME="${FP_GH_MAX_TIME:-120}"
 DRY="${FP_DRY:-0}"
 AGENT_FROM=""
 GH_VER=""
-if [ "$DRY" = "1" ]; then
-  TMP_PATH="$(mktemp /tmp/fp-agent.XXXXXX)"
-fi
 
 # 境外机器直连国内服务器常常只有几 KB/s，可以用镜像/GitHub Release 地址覆盖：
 #   curl -fsSL https://<server>/pulse/install.sh | sudo FP_AGENT_URL=https://.../falconpulse-agent-linux-arm64 bash -s -- <TOKEN>
@@ -64,7 +62,7 @@ fi
 AGENT_URL="${FP_AGENT_URL:-${SERVER_URL}/downloads/falconpulse-agent-${OS}-${GOARCH}}"
 
 cleanup() {
-  rm -f "$TMP_PATH" "$TMP_VER" "$TMP_SUMS" "$TMP_VOUT"
+  rm -f "$TMP_PATH" "$TMP_VER" "$TMP_SUMS" "$TMP_VOUT" "$STAGE_PATH"
 }
 trap cleanup EXIT
 
@@ -199,7 +197,10 @@ if [ "$DRY" = "1" ]; then
   exit 0
 fi
 mkdir -p "$INSTALL_DIR"
-mv -f "$TMP_PATH" "$BIN_PATH"
+# 先落到与 BIN_PATH 同目录的临时文件再原子 mv，避免跨文件系统替换运行中二进制时报 Text file busy
+cp -f "$TMP_PATH" "$STAGE_PATH"
+chmod +x "$STAGE_PATH"
+mv -f "$STAGE_PATH" "$BIN_PATH"
 
 cat > "$SERVICE_PATH" <<EOF
 [Unit]

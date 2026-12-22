@@ -98,8 +98,14 @@ func TestInstallScriptGitHubSourceLadder(t *testing.T) {
 	if !(dry > 0 && gate > 0 && install > 0 && gate < install && dry < install) {
 		t.Fatalf("校验/dry-run 必须发生在写 %s 之前：dry=%d gate=%d install=%d", "/opt/falconpulse", dry, gate, install)
 	}
-	// dry-run 时不能碰 /opt：临时文件挪到 mktemp
+	// 无论是否 dry-run，下载临时文件都必须落在 /tmp 下，否则全新机器（/opt/falconpulse 不存在）会在下载阶段直接失败
 	if !strings.Contains(script, `TMP_PATH="$(mktemp /tmp/fp-agent.XXXXXX)"`) {
-		t.Fatalf("FP_DRY 仍在用 /opt 下的临时文件：\n%s", script)
+		t.Fatalf("临时文件未使用 mktemp /tmp/fp-agent.XXXXXX：\n%s", script)
+	}
+	if strings.Contains(script, `TMP_PATH="${BIN_PATH}.tmp.$$"`) {
+		t.Fatalf("TMP_PATH 不能指向未创建的 $INSTALL_DIR 下：\n%s", script)
+	}
+	if !strings.Contains(script, `cp -f "$TMP_PATH" "$STAGE_PATH"`) || !strings.Contains(script, `mv -f "$STAGE_PATH" "$BIN_PATH"`) {
+		t.Fatalf("缺少同目录原子替换步骤：\n%s", script)
 	}
 }
